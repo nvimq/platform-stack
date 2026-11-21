@@ -1,0 +1,29 @@
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+.terraform.tfstate.lock.info
+# Lock files are committed for root modules (live/) only; reusable modules
+# are resolved by their callers.
+terraform/modules/**/.terraform.lock.hcl
+
+# Ansible
+ansible/.ansible_facts/
+ansible/.cache/
+.ansible/
+*.retry
+
+# PowerShell test output
+powershell/testResults.xml
+powershell/coverage.xml
+
+# Python
+__pycache__/
+.venv/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

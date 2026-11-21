@@ -1,0 +1,86 @@
+# Dogfooding: this repository's own pipeline built from its CI/CD components.
+# The repo lives on GitHub (Actions = .github/workflows/ci.yml); this file is
+# the GitLab equivalent for a GitLab mirror. Inside the same project the
+# components are included with `include:local` + `inputs`; other projects use
+# `include: component: $CI_SERVER_FQDN/platform/ci-components/<name>@<version>`.
+# Validated offline by: python gitlab-ci/scripts/validate_ci.py .gitlab-ci.yml
+stages: [lint, test, plan, deploy]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+include:
+  - local: gitlab-ci/templates/security-scan/template.yml
+    inputs:
+      stage: lint
+      scan_image: false
+  - local: gitlab-ci/templates/terraform/template.yml
+    inputs:
+      stage_validate: lint
+      root_dir: terraform/live/aws-network
+      state_name: aws-network-dev
+      cloud: aws
+      aws_role_arn: arn:aws:iam::123456789012:role/gitlab-platform-stack-terraform
+      oidc_audience: sts.amazonaws.com
+
+default:
+  interruptible: true
+
+yamllint:
+  stage: lint
+  image: python:3.13-slim
+  script:
+    - pip install --quiet yamllint==1.38.0 pyyaml
+    - yamllint -s .
+    - python gitlab-ci/scripts/validate_ci.py .gitlab-ci.yml gitlab-ci/examples/*/.gitlab-ci.yml
+
+helmfile-template:
+  stage: lint
+  image: ghcr.io/helmfile/helmfile:v1.8.4
+  script:
+    - cd observability
+    - |
+      for env in local prod; do
+        helmfile -e "$env" lint
+        helmfile -e "$env" template --skip-tests > "/tmp/rendered-$env.yaml"
+        kubeconform -strict -summary -ignore-missing-schemas \
+          -schema-location default \
+          -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+          "/tmp/rendered-$env.yaml"
+      done
+
+ansible-lint:
+  stage: lint
+  image: python:3.13-slim
+  script:
+    - pip install --quiet ansible-core ansible-lint
+    - cd ansible
+    - ansible-galaxy collection install -r requirements.yml
+    - ansible-lint
+    - for p in playbooks/*.yml; do ansible-playbook --syntax-check "$p"; done
+
+terraform-test:
+  stage: test
+  image:
+    name: hashicorp/terraform:1.17.2
+    entrypoint: [""]
+  script:
+    - terraform fmt -check -recursive terraform
+    - |
+      for m in terraform/modules/k8s-team-namespace terraform/modules/aws-network; do
+        (cd "$m" && terraform init -backend=false -input=false && terraform test)
+      done
+
+pester:
+  stage: test
+  image: mcr.microsoft.com/powershell:7.5-ubuntu-24.04
+  script:
+    - pwsh -NoProfile -File powershell/build.ps1 -Task Lint, Test
+  artifacts:
+    when: always
+    reports:
+      junit: powershell/testResults.xml
