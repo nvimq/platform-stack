@@ -1,0 +1,82 @@
+spec:
+  description: >-
+    Per-merge-request review environment: its own namespace and URL, stopped
+    automatically when the MR is merged/closed (on_stop) or after auto_stop_in.
+  inputs:
+    stage:
+      default: review
+    chart:
+      description: Chart path or OCI reference.
+    base_domain:
+      description: Wildcard DNS zone pointing at the ingress controller, e.g. review.example.com.
+    values_files:
+      type: array
+      default: []
+    image_repository:
+      default: $CI_REGISTRY_IMAGE
+    image_tag:
+      default: $CI_COMMIT_SHORT_SHA
+    kube_context:
+      default: ""
+    auto_stop_in:
+      default: 2 days
+    helm_image:
+      default: alpine/k8s:1.35.10
+---
+.review-base:
+  image: $[[ inputs.helm_image ]]
+  variables:
+    NAMESPACE: review-$CI_COMMIT_REF_SLUG
+    RELEASE: review-$CI_COMMIT_REF_SLUG
+    KUBE_CONTEXT: "$[[ inputs.kube_context ]]"
+  before_script:
+    - if [ -n "$KUBE_CONTEXT" ]; then kubectl config use-context "$KUBE_CONTEXT"; fi
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+review-app:
+  extends: .review-base
+  stage: $[[ inputs.stage ]]
+  resource_group: review/$CI_COMMIT_REF_SLUG
+  environment:
+    name: review/$CI_COMMIT_REF_SLUG
+    url: https://$CI_COMMIT_REF_SLUG.$[[ inputs.base_domain ]]
+    on_stop: review-app-stop
+    auto_stop_in: $[[ inputs.auto_stop_in ]]
+    deployment_tier: development
+  variables:
+    VALUES_FILES: '$[[ inputs.values_files ]]'
+  script:
+    - |
+      set -eu
+      set --
+      for f in $(echo "$VALUES_FILES" | tr -d '[]"' | tr ',' ' '); do set -- "$@" --values "$f"; done
+      kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml \
+        | kubectl label --local -f - platform.nvimq.dev/review=true platform.nvimq.dev/mr="$CI_MERGE_REQUEST_IID" -o yaml \
+        | kubectl apply -f -
+      helm upgrade --install "$RELEASE" "$[[ inputs.chart ]]" \
+        --namespace "$NAMESPACE" "$@" \
+        --set image.repository="$[[ inputs.image_repository ]]" \
+        --set image.tag="$[[ inputs.image_tag ]]" \
+        --set ingress.enabled=true \
+        --set "ingress.hosts[0].host=$CI_COMMIT_REF_SLUG.$[[ inputs.base_domain ]]" \
+        --set replicaCount=1 \
+        --wait --timeout 5m
+      echo "Review app: https://$CI_COMMIT_REF_SLUG.$[[ inputs.base_domain ]]"
+
+review-app-stop:
+  extends: .review-base
+  stage: $[[ inputs.stage ]]
+  resource_group: review/$CI_COMMIT_REF_SLUG
+  variables:
+    GIT_STRATEGY: none
+  environment:
+    name: review/$CI_COMMIT_REF_SLUG
+    action: stop
+  script:
+    - helm uninstall "$RELEASE" --namespace "$NAMESPACE" --wait || true
+    - kubectl delete namespace "$NAMESPACE" --ignore-not-found --wait=false
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+  allow_failure: true

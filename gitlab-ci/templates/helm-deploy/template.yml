@@ -1,0 +1,131 @@
+spec:
+  description: >-
+    helm upgrade --install with --wait, automatic rollback to the previous
+    revision on failure, one deploy at a time per environment (resource_group),
+    and a deployment event pushed to VictoriaMetrics for the DORA dashboard.
+  inputs:
+    stage:
+      default: deploy
+    job_name:
+      default: deploy
+      description: Job name, so one pipeline can include the component per environment.
+    environment:
+      description: GitLab environment name (staging, production, ...).
+    environment_url:
+      default: $CI_PROJECT_URL/-/environments
+      description: Link shown on the environment page; defaults to the environments list.
+    tier:
+      default: other
+      options: [production, staging, testing, development, other]
+    release:
+      description: Helm release name.
+    chart:
+      description: Chart path or OCI reference (oci://registry/charts/app).
+    chart_version:
+      default: ""
+      description: Version for repository/OCI charts; empty for local charts.
+    namespace:
+      description: Target namespace (created if missing).
+    values_files:
+      type: array
+      default: []
+      description: Values files applied in order.
+    image_repository:
+      default: $CI_REGISTRY_IMAGE
+    image_tag:
+      default: $CI_COMMIT_SHORT_SHA
+    kube_context:
+      default: ""
+      description: GitLab agent context "group/project:agent-name". Empty = use KUBECONFIG from CI variables.
+    timeout:
+      default: 10m
+    when:
+      default: on_success
+      options: [on_success, manual]
+      description: manual = deploy button (production gates).
+    metrics_url:
+      default: ""
+      description: VictoriaMetrics import endpoint, e.g. http://vminsert:8480/insert/0/prometheus. Empty = do not push DORA events.
+    helm_image:
+      default: alpine/k8s:1.35.10
+---
+$[[ inputs.job_name ]]:
+  stage: $[[ inputs.stage ]]
+  image: $[[ inputs.helm_image ]]
+  # Two pipelines must never run `helm upgrade` on the same release at once:
+  # the second would fail with "another operation is in progress" or, worse,
+  # roll back the first one's change.
+  resource_group: $[[ inputs.environment ]]/$[[ inputs.release ]]
+  environment:
+    name: $[[ inputs.environment ]]
+    url: $[[ inputs.environment_url ]]
+    deployment_tier: $[[ inputs.tier ]]
+    action: start
+  # Quoted: empty inputs must stay "" (an unquoted empty value is YAML null,
+  # which GitLab rejects), and the array input renders as a JSON string.
+  variables:
+    RELEASE: "$[[ inputs.release ]]"
+    NAMESPACE: "$[[ inputs.namespace ]]"
+    CHART: "$[[ inputs.chart ]]"
+    CHART_VERSION: "$[[ inputs.chart_version ]]"
+    VALUES_FILES: '$[[ inputs.values_files ]]'
+    IMAGE_REPOSITORY: "$[[ inputs.image_repository ]]"
+    IMAGE_TAG: "$[[ inputs.image_tag ]]"
+    KUBE_CONTEXT: "$[[ inputs.kube_context ]]"
+    HELM_TIMEOUT: "$[[ inputs.timeout ]]"
+    METRICS_URL: "$[[ inputs.metrics_url ]]"
+    DEPLOY_ENV: "$[[ inputs.environment ]]"
+  script:
+    - |
+      set -eu
+      if [ -n "$KUBE_CONTEXT" ]; then kubectl config use-context "$KUBE_CONTEXT"; fi
+
+      # VALUES_FILES arrives as a JSON-ish array string: ["a.yaml","b.yaml"]
+      set --
+      for f in $(echo "$VALUES_FILES" | tr -d '[]"' | tr ',' ' '); do set -- "$@" --values "$f"; done
+      if [ -n "$CHART_VERSION" ]; then set -- "$@" --version "$CHART_VERSION"; fi
+
+      push_event() { # status
+        [ -z "$METRICS_URL" ] && return 0
+        now=$(date +%s)
+        commit_ts=$(date -d "$CI_COMMIT_TIMESTAMP" +%s 2>/dev/null || echo "$now")
+        labels="service=\"$RELEASE\",environment=\"$DEPLOY_ENV\",status=\"$1\",version=\"$IMAGE_TAG\",pipeline=\"$CI_PIPELINE_ID\""
+        printf 'platform_deployment_event{%s} 1 %s000\nplatform_deployment_lead_time_seconds{%s} %s %s000\n' \
+          "$labels" "$now" "$labels" "$((now - commit_ts))" "$now" \
+          | curl -sS --fail --max-time 10 --data-binary @- "$METRICS_URL/api/v1/import/prometheus" \
+          || echo "warning: could not push deployment event"
+      }
+
+      previous=$(helm history "$RELEASE" -n "$NAMESPACE" --max 1 -o json 2>/dev/null | sed -n 's/.*"revision":\([0-9]*\).*/\1/p' || true)
+      echo "current revision: ${previous:-none}"
+
+      if helm upgrade --install "$RELEASE" "$CHART" \
+          --namespace "$NAMESPACE" --create-namespace \
+          "$@" \
+          --set image.repository="$IMAGE_REPOSITORY" \
+          --set image.tag="$IMAGE_TAG" \
+          --set-string podAnnotations."app\.gitlab\.com/env"="$CI_ENVIRONMENT_SLUG" \
+          --set-string podAnnotations."app\.gitlab\.com/app"="$CI_PROJECT_PATH_SLUG" \
+          --history-max 10 \
+          --wait --timeout "$HELM_TIMEOUT"; then
+        push_event success
+        helm status "$RELEASE" -n "$NAMESPACE"
+      else
+        echo "deploy failed - collecting diagnostics"
+        kubectl -n "$NAMESPACE" get pods -o wide || true
+        kubectl -n "$NAMESPACE" get events --sort-by=.lastTimestamp | tail -n 30 || true
+        if [ -n "$previous" ]; then
+          echo "rolling back $RELEASE to revision $previous"
+          helm rollback "$RELEASE" "$previous" -n "$NAMESPACE" --wait --timeout "$HELM_TIMEOUT"
+        else
+          echo "first install failed - removing the broken release"
+          helm uninstall "$RELEASE" -n "$NAMESPACE" --wait || true
+        fi
+        push_event failed
+        exit 1
+      fi
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: $[[ inputs.when ]]
+    - if: $CI_COMMIT_TAG
+      when: $[[ inputs.when ]]

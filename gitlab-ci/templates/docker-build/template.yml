@@ -1,0 +1,81 @@
+spec:
+  description: >-
+    Build and push an OCI image with rootless BuildKit (no Docker-in-Docker, no
+    privileged runner). Layer cache lives in the registry, so any runner reuses it.
+    Exposes IMAGE_REF / IMAGE_DIGEST as dotenv for later jobs (scan, deploy).
+  inputs:
+    stage:
+      default: build
+    image_name:
+      default: $CI_REGISTRY_IMAGE
+      description: Repository to push to (without tag).
+    tag:
+      default: $CI_COMMIT_SHORT_SHA
+      description: Image tag. Keep it immutable (commit SHA or release tag); deploys reference it.
+    context:
+      default: "."
+      description: Build context directory.
+    dockerfile_dir:
+      default: "."
+      description: Directory that contains the Dockerfile.
+    platforms:
+      default: linux/amd64
+      description: Comma separated target platforms, e.g. linux/amd64,linux/arm64.
+    build_args:
+      default: ""
+      description: 'Space separated KEY=VALUE pairs, e.g. "VERSION=1.2.3 COMMIT=abc".'
+    cache_ref:
+      default: $CI_REGISTRY_IMAGE/cache:buildkit
+      description: Registry reference used for --import-cache / --export-cache.
+    push:
+      type: boolean
+      default: true
+    buildkit_version:
+      default: v0.35.1-rootless
+      description: moby/buildkit image tag (must be a -rootless variant).
+---
+docker-build:
+  stage: $[[ inputs.stage ]]
+  image:
+    name: moby/buildkit:$[[ inputs.buildkit_version ]]
+    entrypoint: [""]
+  variables:
+    # Rootless BuildKit inside an unprivileged container cannot create nested
+    # PID namespaces for RUN steps; this flag disables that sandbox only.
+    BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+    IMAGE_REF: "$[[ inputs.image_name ]]:$[[ inputs.tag ]]"
+  script:
+    - mkdir -p "$HOME/.docker"
+    - |
+      auth=$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')
+      printf '{"auths":{"%s":{"auth":"%s"}}}' "$CI_REGISTRY" "$auth" > "$HOME/.docker/config.json"
+    - |
+      set -- # build --opt list from the space separated build_args input
+      for kv in $[[ inputs.build_args ]]; do set -- "$@" --opt "build-arg:$kv"; done
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context="$[[ inputs.context ]]" \
+        --local dockerfile="$[[ inputs.dockerfile_dir ]]" \
+        --opt platform="$[[ inputs.platforms ]]" \
+        --opt label:org.opencontainers.image.revision="$CI_COMMIT_SHA" \
+        --opt label:org.opencontainers.image.source="$CI_PROJECT_URL" \
+        "$@" \
+        --import-cache type=registry,ref="$[[ inputs.cache_ref ]]" \
+        --export-cache type=registry,ref="$[[ inputs.cache_ref ]]",mode=max \
+        --output type=image,name="$IMAGE_REF",push=$[[ inputs.push ]] \
+        --metadata-file metadata.json
+    - |
+      DIGEST=$(sed -n 's/.*"containerimage.digest": *"\([^"]*\)".*/\1/p' metadata.json)
+    - echo "IMAGE_REF=$IMAGE_REF" > build.env
+    - echo "IMAGE_DIGEST=$DIGEST" >> build.env
+    - cat build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+    paths:
+      - metadata.json
+    expire_in: 30 days
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG

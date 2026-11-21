@@ -1,0 +1,96 @@
+spec:
+  description: Go vet + tests with the race detector, JUnit + Cobertura reports, coverage gate and golangci-lint. Module and build caches are keyed on go.sum.
+  inputs:
+    stage:
+      default: test
+      description: Pipeline stage for the jobs.
+    go_version:
+      default: "1.27"
+      description: Tag of the official golang image.
+    working_dir:
+      default: "."
+      description: Directory containing go.mod.
+    race:
+      type: boolean
+      default: true
+      description: Run tests with -race (needs CGO; the Debian-based golang image has gcc).
+    coverage_min:
+      type: number
+      default: 0
+      description: Fail the job when total statement coverage is below this percentage.
+    lint:
+      type: boolean
+      default: true
+      description: Also run golangci-lint.
+    golangci_lint_version:
+      default: v2.15.0
+      description: golangci-lint image tag.
+---
+.go-cache:
+  variables:
+    GOPATH: $CI_PROJECT_DIR/.go
+    GOCACHE: $CI_PROJECT_DIR/.cache/go-build
+    GOLANGCI_LINT_CACHE: $CI_PROJECT_DIR/.cache/golangci-lint
+    GOFLAGS: -mod=readonly
+  cache:
+    key:
+      prefix: go-$[[ inputs.go_version ]]
+      files:
+        - $[[ inputs.working_dir ]]/go.sum
+    paths:
+      - .go/pkg/mod/
+      - .cache/
+
+go-test:
+  extends: .go-cache
+  stage: $[[ inputs.stage ]]
+  image: golang:$[[ inputs.go_version ]]
+  variables:
+    CGO_ENABLED: "1"
+    RACE_FLAG: "-race"
+  script:
+    - if [ "$[[ inputs.race ]]" != "true" ]; then RACE_FLAG=""; fi
+    - cd "$[[ inputs.working_dir ]]"
+    - go mod download
+    - go vet ./...
+    - go install gotest.tools/gotestsum@v1.13.0
+    - >-
+      "$GOPATH/bin/gotestsum" --junitfile "$CI_PROJECT_DIR/junit.xml" --format testname --
+      $RACE_FLAG -covermode=atomic -coverprofile=coverage.out ./...
+    - go tool cover -func=coverage.out | tail -n 1
+    - go run github.com/boumenot/gocover-cobertura@v1.3.0 < coverage.out > "$CI_PROJECT_DIR/coverage.xml"
+    - |
+      total=$(go tool cover -func=coverage.out | awk '/^total:/ {sub("%","",$3); print $3}')
+      if awk -v t="$total" -v m="$[[ inputs.coverage_min ]]" 'BEGIN { exit !(t < m) }'; then
+        echo "coverage ${total}% is below the required $[[ inputs.coverage_min ]]%"; exit 1
+      fi
+  coverage: '/total:\s+\(statements\)\s+(\d+\.\d+)%/'
+  artifacts:
+    when: always
+    expire_in: 7 days
+    reports:
+      junit: junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+go-lint:
+  extends: .go-cache
+  stage: $[[ inputs.stage ]]
+  image: golangci/golangci-lint:$[[ inputs.golangci_lint_version ]]
+  script:
+    - cd "$[[ inputs.working_dir ]]"
+    - golangci-lint run --output.junit-xml.path="$CI_PROJECT_DIR/lint-junit.xml" --output.text.path=stdout ./...
+  artifacts:
+    when: always
+    reports:
+      junit: lint-junit.xml
+  rules:
+    - if: '"$[[ inputs.lint ]]" != "true"'
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

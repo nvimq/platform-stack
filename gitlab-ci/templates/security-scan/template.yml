@@ -1,0 +1,89 @@
+spec:
+  description: >-
+    Trivy scan of the built image (GitLab container-scanning report + gate on
+    severity) and Gitleaks secret scan of the git history added by the MR.
+  inputs:
+    stage:
+      default: test
+    image_ref:
+      default: $IMAGE_REF
+      description: Image to scan. Default comes from docker-build's dotenv artifact.
+    fail_on_severity:
+      default: CRITICAL
+      description: Comma separated severities that fail the job (e.g. HIGH,CRITICAL).
+    ignore_unfixed:
+      type: boolean
+      default: true
+      description: Do not fail on vulnerabilities without an available fix.
+    trivy_version:
+      default: 0.76.2
+    gitleaks_version:
+      default: v8.30.1
+    scan_image:
+      type: boolean
+      default: true
+      description: Set false for repos that build no image (IaC, libraries).
+---
+trivy-image:
+  stage: $[[ inputs.stage ]]
+  image:
+    name: aquasec/trivy:$[[ inputs.trivy_version ]]
+    entrypoint: [""]
+  variables:
+    GIT_STRATEGY: none
+    TRIVY_USERNAME: $CI_REGISTRY_USER
+    TRIVY_PASSWORD: $CI_REGISTRY_PASSWORD
+    TRIVY_AUTH_URL: $CI_REGISTRY
+    TRIVY_CACHE_DIR: .trivycache/
+    TRIVY_NO_PROGRESS: "true"
+    SCAN_IMAGE: "$[[ inputs.image_ref ]]"
+  cache:
+    key: trivy-db
+    paths: [.trivycache/]
+  script:
+    - test -n "$SCAN_IMAGE" || { echo "no image to scan (IMAGE_REF empty)"; exit 1; }
+    - UNFIXED=""; if [ "$[[ inputs.ignore_unfixed ]]" = "true" ]; then UNFIXED="--ignore-unfixed"; fi
+    # Full report for the MR security widget (all severities, never fails).
+    - trivy image --exit-code 0 --format template --template "@/contrib/gitlab.tpl" --output gl-container-scanning-report.json "$SCAN_IMAGE"
+    # Human readable table in the job log.
+    - trivy image --exit-code 0 --severity HIGH,CRITICAL $UNFIXED "$SCAN_IMAGE"
+    # Gate.
+    - trivy image --exit-code 1 --severity "$[[ inputs.fail_on_severity ]]" $UNFIXED --quiet "$SCAN_IMAGE"
+  artifacts:
+    when: always
+    reports:
+      container_scanning: gl-container-scanning-report.json
+  rules:
+    - if: '"$[[ inputs.scan_image ]]" != "true"'
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+gitleaks:
+  stage: $[[ inputs.stage ]]
+  image:
+    name: zricethezav/gitleaks:$[[ inputs.gitleaks_version ]]
+    entrypoint: [""]
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - |
+      # MR: scan only commits introduced by the MR; default branch: last push.
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        RANGE="${CI_MERGE_REQUEST_DIFF_BASE_SHA}..${CI_COMMIT_SHA}"
+      elif [ -n "${CI_COMMIT_BEFORE_SHA:-}" ] && [ "$CI_COMMIT_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+        RANGE="${CI_COMMIT_BEFORE_SHA}..${CI_COMMIT_SHA}"
+      else
+        RANGE="${CI_COMMIT_SHA}~1..${CI_COMMIT_SHA}"
+      fi
+      echo "scanning $RANGE"
+      gitleaks git --log-opts="$RANGE" --redact --verbose \
+        --report-format junit --report-path gitleaks-junit.xml .
+  artifacts:
+    when: always
+    reports:
+      junit: gitleaks-junit.xml
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

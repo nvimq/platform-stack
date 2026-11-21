@@ -1,0 +1,102 @@
+# Example: legacy ASP.NET (.NET Framework 4.8) app on IIS, no containers.
+#  build  - Windows runner (shell executor, PowerShell) with Build Tools 2022.
+#  deploy - pushes the zip to the IIS hosts over WinRM/HTTPS (PowerShell
+#           remoting), one host at a time, with health check and rollback.
+#  Alternative deploy path: ansible-playbook ansible/playbooks/iis.yml (iis_site role).
+stages: [build, test, deploy]
+
+variables:
+  APP_NAME: legacy-billing
+  SOLUTION: LegacyBilling.sln
+  WEB_PROJECT: src/LegacyBilling.Web/LegacyBilling.Web.csproj
+
+include:
+  - component: $CI_SERVER_FQDN/platform/ci-components/security-scan@~latest
+    inputs:
+      scan_image: false
+
+.windows:
+  tags: [windows, shell]
+
+build:
+  extends: .windows
+  stage: build
+  script:
+    - nuget restore $env:SOLUTION -NonInteractive
+    - >-
+      msbuild $env:WEB_PROJECT /m /nologo /verbosity:minimal
+      /p:Configuration=Release /p:DeployOnBuild=true /p:WebPublishMethod=Package
+      /p:PackageAsSingleFile=false /p:_PackageTempDir="$env:CI_PROJECT_DIR\publish"
+    - $version = "$(Get-Date -Format yyyy.MM.dd).$env:CI_PIPELINE_IID"
+    - Compress-Archive -Path publish\* -DestinationPath "$env:APP_NAME-$version.zip"
+    - $hash = (Get-FileHash "$env:APP_NAME-$version.zip" -Algorithm SHA256).Hash.ToLower()
+    - Set-Content -Path build.env -Value "APP_VERSION=$version`nAPP_SHA256=$hash" -Encoding ascii
+  artifacts:
+    paths: ["*.zip"]
+    reports:
+      dotenv: build.env
+    expire_in: 30 days
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+unit-tests:
+  extends: .windows
+  stage: test
+  needs: [build]
+  script:
+    - msbuild $env:SOLUTION /m /nologo /verbosity:minimal /p:Configuration=Release
+    - >-
+      & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\Extensions\TestPlatform\vstest.console.exe"
+      (Get-ChildItem -Recurse -Filter *.Tests.dll -Path tests\*\bin\Release).FullName
+      /logger:"junit;LogFilePath=$env:CI_PROJECT_DIR\test-results\results.xml"
+  artifacts:
+    when: always
+    reports:
+      junit: test-results/results.xml
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+.deploy-iis:
+  extends: .windows
+  stage: deploy
+  needs: [build, unit-tests]
+  # WINRM_USER / WINRM_PASSWORD are masked+protected CI variables of a
+  # service account that is local admin on the IIS hosts only.
+  script:
+    - >-
+      ./deploy/Deploy-IisApp.ps1
+      -ComputerName ($env:IIS_HOSTS -split ',')
+      -PackagePath "$env:APP_NAME-$env:APP_VERSION.zip"
+      -ExpectedSha256 $env:APP_SHA256
+      -SiteName $env:APP_NAME
+      -Version $env:APP_VERSION
+      -HealthUrl $env:HEALTH_URL
+      -Credential (New-Object pscredential($env:WINRM_USER, (ConvertTo-SecureString $env:WINRM_PASSWORD -AsPlainText -Force)))
+
+deploy-staging:
+  extends: .deploy-iis
+  resource_group: iis-staging
+  environment:
+    name: staging
+    deployment_tier: staging
+  variables:
+    IIS_HOSTS: web-stg-01.corp.example
+    HEALTH_URL: http://localhost/health
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+deploy-production:
+  extends: .deploy-iis
+  needs: [build, unit-tests, deploy-staging]
+  resource_group: iis-production
+  environment:
+    name: production
+    deployment_tier: production
+  variables:
+    IIS_HOSTS: web-legacy-01.corp.example,web-legacy-02.corp.example
+    HEALTH_URL: http://localhost/health
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual

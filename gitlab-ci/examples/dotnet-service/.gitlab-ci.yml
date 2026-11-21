@@ -1,0 +1,78 @@
+# Example: .NET 8 service on Linux containers (ASP.NET Core API + RabbitMQ consumer).
+# Tests run against real PostgreSQL and RabbitMQ as CI services, so the
+# integration tests use the same wire protocol as production.
+stages: [test, build, deploy]
+
+variables:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  NUGET_PACKAGES: $CI_PROJECT_DIR/.nuget/packages
+
+include:
+  - component: $CI_SERVER_FQDN/platform/ci-components/docker-build@~latest
+    inputs:
+      context: "."
+      dockerfile_dir: src/Billing.Api
+  - component: $CI_SERVER_FQDN/platform/ci-components/security-scan@~latest
+    inputs:
+      stage: build
+  - component: $CI_SERVER_FQDN/platform/ci-components/helm-deploy@~latest
+    inputs:
+      job_name: deploy-staging
+      environment: staging
+      tier: staging
+      release: billing-api
+      chart: oci://registry.example.com/charts/dotnet-service
+      chart_version: 2.3.0
+      namespace: billing-staging
+      values_files: ["deploy/values-staging.yaml"]
+      kube_context: platform/agents:staging
+      metrics_url: http://vminsert-vmks.monitoring.svc:8480/insert/0/prometheus
+
+dotnet-test:
+  stage: test
+  image: mcr.microsoft.com/dotnet/sdk:8.0
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+    - name: rabbitmq:3.13-management-alpine
+      alias: rabbitmq
+  variables:
+    POSTGRES_DB: billing_test
+    POSTGRES_USER: billing
+    POSTGRES_PASSWORD: test-only-password
+    ConnectionStrings__Billing: "Host=postgres;Database=billing_test;Username=billing;Password=test-only-password"
+    RabbitMq__Host: rabbitmq
+  cache:
+    key:
+      files: ["**/packages.lock.json"]
+    paths: [.nuget/packages]
+  script:
+    - dotnet restore --locked-mode
+    - dotnet build --no-restore -c Release -warnaserror
+    # JUnit via JunitXml.TestLogger, coverage via coverlet.collector (Cobertura).
+    - >-
+      dotnet test --no-build -c Release
+      --logger "junit;LogFilePath=$CI_PROJECT_DIR/test-results/{assembly}.xml"
+      --collect "XPlat Code Coverage"
+      --results-directory "$CI_PROJECT_DIR/coverage"
+  artifacts:
+    when: always
+    reports:
+      junit: test-results/*.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage/*/coverage.cobertura.xml
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# EF Core migrations are applied by a Helm pre-upgrade hook Job in the chart
+# (same image, `dotnet Billing.Api.dll --migrate`), not by CI, so a rollback of
+# the release never races a half-applied migration from a pipeline.
+
+trivy-image:
+  needs: [docker-build]
+
+deploy-staging:
+  needs: [dotnet-test, docker-build, trivy-image]

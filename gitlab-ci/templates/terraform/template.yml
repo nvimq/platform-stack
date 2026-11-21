@@ -1,0 +1,153 @@
+spec:
+  description: >-
+    Terraform fmt/validate/plan on merge requests (plan as artifact + MR widget),
+    apply of the reviewed plan on the default branch. Short-lived cloud
+    credentials via OIDC id_tokens; state in the GitLab-managed HTTP backend
+    (with locking) or any backend configured in the root module.
+  inputs:
+    stage_validate:
+      default: test
+    stage_plan:
+      default: plan
+    stage_apply:
+      default: deploy
+    root_dir:
+      description: Directory of the Terraform root module, e.g. terraform/live/aws-network.
+    state_name:
+      default: default
+      description: Name of the GitLab-managed state (ignored when state_backend != gitlab).
+    state_backend:
+      default: gitlab
+      options: [gitlab, configured]
+      description: gitlab = GitLab HTTP backend with locking; configured = use the backend block in the code (e.g. S3 + use_lockfile).
+    cloud:
+      default: none
+      options: [none, aws, azure]
+    aws_role_arn:
+      default: ""
+      description: IAM role trusted for the GitLab OIDC provider (cloud=aws).
+    oidc_audience:
+      default: https://gitlab.com
+      description: aud claim; must match the cloud-side trust policy (AWS sts.amazonaws.com style or Azure api://AzureADTokenExchange).
+    auto_apply:
+      type: boolean
+      default: false
+      description: false = apply is a manual button on the default branch.
+    terraform_version:
+      default: "1.17.2"
+---
+.tf-base:
+  image:
+    name: hashicorp/terraform:$[[ inputs.terraform_version ]]
+    entrypoint: [""]
+  variables:
+    TF_ROOT: "$[[ inputs.root_dir ]]"
+    TF_IN_AUTOMATION: "true"
+    TF_INPUT: "false"
+    TF_PLUGIN_CACHE_DIR: $CI_PROJECT_DIR/.terraform-plugin-cache
+  id_tokens:
+    CLOUD_ID_TOKEN:
+      aud: $[[ inputs.oidc_audience ]]
+  cache:
+    key: tf-$[[ inputs.terraform_version ]]-$[[ inputs.root_dir ]]
+    paths:
+      - .terraform-plugin-cache/
+  before_script:
+    - mkdir -p "$TF_PLUGIN_CACHE_DIR"
+    - cd "$TF_ROOT"
+    - |
+      # Cloud auth: exchange the job's OIDC token for short-lived credentials.
+      case "$[[ inputs.cloud ]]" in
+        aws)
+          echo "$CLOUD_ID_TOKEN" > /tmp/web-identity-token
+          export AWS_WEB_IDENTITY_TOKEN_FILE=/tmp/web-identity-token
+          export AWS_ROLE_ARN="$[[ inputs.aws_role_arn ]]"
+          export AWS_ROLE_SESSION_NAME="gitlab-${CI_PROJECT_ID}-${CI_PIPELINE_ID}"
+          ;;
+        azure)
+          export ARM_USE_OIDC=true
+          export ARM_OIDC_TOKEN="$CLOUD_ID_TOKEN"
+          ;;
+      esac
+    - |
+      if [ "$[[ inputs.state_backend ]]" = "gitlab" ]; then
+        STATE_URL="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/terraform/state/$[[ inputs.state_name ]]"
+        cat > /tmp/backend_override.tf <<'EOF'
+      terraform {
+        backend "http" {}
+      }
+      EOF
+        cp /tmp/backend_override.tf ./zz_gitlab_backend_override.tf
+        terraform init -reconfigure -lockfile=readonly \
+          -backend-config="address=${STATE_URL}" \
+          -backend-config="lock_address=${STATE_URL}/lock" \
+          -backend-config="unlock_address=${STATE_URL}/lock" \
+          -backend-config="username=gitlab-ci-token" \
+          -backend-config="password=${CI_JOB_TOKEN}" \
+          -backend-config="lock_method=POST" \
+          -backend-config="unlock_method=DELETE" \
+          -backend-config="retry_wait_min=5"
+      else
+        terraform init -lockfile=readonly
+      fi
+
+tf-validate:
+  extends: .tf-base
+  stage: $[[ inputs.stage_validate ]]
+  before_script:
+    - cd "$TF_ROOT"
+    - terraform init -backend=false -lockfile=readonly
+  script:
+    - terraform fmt -check -recursive -diff
+    - terraform validate
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        paths: ["$[[ inputs.root_dir ]]/**/*", "terraform/modules/**/*"]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+tf-plan:
+  extends: .tf-base
+  stage: $[[ inputs.stage_plan ]]
+  # One plan/apply at a time per state: the backend lock protects state,
+  # resource_group avoids queued jobs failing on lock contention.
+  resource_group: terraform/$[[ inputs.state_name ]]
+  script:
+    - terraform plan -lock-timeout=5m -out=plan.tfplan
+    - terraform show -no-color plan.tfplan > plan.txt
+    - terraform show -json plan.tfplan > plan.json
+    # GitLab MR widget format: {"create": n, "update": n, "delete": n}
+    - |
+      c=$(grep -o '"actions":\["create"\]' plan.json | wc -l)
+      u=$(grep -o '"actions":\["update"\]' plan.json | wc -l)
+      d=$(grep -o '"actions":\["delete"\]' plan.json | wc -l)
+      r=$(grep -o '"actions":\["delete","create"\]\|"actions":\["create","delete"\]' plan.json | wc -l)
+      printf '{"create": %d, "update": %d, "delete": %d}\n' "$((c + r))" "$u" "$((d + r))" > "$CI_PROJECT_DIR/tfplan-report.json"
+      cat "$CI_PROJECT_DIR/tfplan-report.json"
+  artifacts:
+    name: plan-$[[ inputs.state_name ]]
+    expire_in: 7 days
+    paths:
+      - $[[ inputs.root_dir ]]/plan.tfplan
+      - $[[ inputs.root_dir ]]/plan.txt
+    reports:
+      terraform: tfplan-report.json
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+tf-apply:
+  extends: .tf-base
+  stage: $[[ inputs.stage_apply ]]
+  resource_group: terraform/$[[ inputs.state_name ]]
+  needs: [tf-plan]
+  environment:
+    name: terraform/$[[ inputs.state_name ]]
+    action: start
+  script:
+    # Applies exactly the plan that was reviewed; fails if state moved since.
+    - terraform apply -lock-timeout=5m -auto-approve plan.tfplan
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && "$[[ inputs.auto_apply ]]" == "true"'
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
