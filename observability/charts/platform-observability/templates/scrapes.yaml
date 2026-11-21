@@ -27,7 +27,7 @@ spec:
     matchNames: [{{ .Values.loggingNamespace }}]
   selector:
     matchLabels:
-      app: prometheus-elasticsearch-exporter
+      app.kubernetes.io/name: prometheus-elasticsearch-exporter
   endpoints:
     - port: http
       interval: 30s

@@ -1,5 +1,11 @@
 kind: DaemonSet
 
+# Logs from every node, including control-plane nodes (tainted NoSchedule).
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
 resources:
   requests: { cpu: 20m, memory: 48Mi }
   limits: { memory: 192Mi }

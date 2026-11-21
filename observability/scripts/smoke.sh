@@ -84,16 +84,17 @@ dashboards_status() {
 }
 
 grafana_dashboards() {
-  local port=13000 pf
+  local port=13000 pf found rc=0
   $K -n monitoring port-forward svc/vmks-grafana "$port:80" >/dev/null 2>&1 &
   pf=$!
-  trap 'kill $pf 2>/dev/null || true' RETURN
   for _ in $(seq 1 20); do curl -s "localhost:$port/api/health" >/dev/null && break; sleep 1; done
-  local found
   found=$(curl -s -u "admin:$GRAFANA_PASSWORD" "localhost:$port/api/search?tag=platform")
   for uid in platform-overview platform-deployments windows-host; do
-    echo "$found" | grep -q "\"uid\":\"$uid\"" || { echo "dashboard $uid missing: $found"; return 1; }
+    echo "$found" | grep -q "\"uid\":\"$uid\"" || { echo "dashboard $uid missing: $found"; rc=1; }
   done
+  kill "$pf" 2>/dev/null || true
+  wait "$pf" 2>/dev/null || true
+  return "$rc"
 }
 
 echo "Smoke testing observability stack on context $CTX"
