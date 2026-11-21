@@ -66,7 +66,9 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install ansible-core molecule 'molecule-plugins[docker]' docker
-      - run: ansible-galaxy collection install -r ansible/requirements.yml community.docker
+      - run: |
+          ansible-galaxy collection install -r ansible/requirements.yml
+          ansible-galaxy collection install community.docker
       - run: make test-molecule
         env:
           PY_COLORS: "1"
