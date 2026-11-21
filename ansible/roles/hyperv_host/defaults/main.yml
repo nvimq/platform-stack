@@ -1,0 +1,19 @@
+---
+# ILLUSTRATIVE / STATICALLY VALIDATED (no Hyper-V host in the lab).
+hyperv_host_vm_path: 'C:\ProgramData\Microsoft\Windows\Hyper-V'
+hyperv_host_vhd_path: 'C:\ProgramData\Microsoft\Windows\Virtual Hard Disks'
+hyperv_host_switch_name: External
+# Physical NICs for the external vSwitch. Two or more = Switch Embedded Teaming (SET).
+hyperv_host_uplink_adapters: ["Ethernet"]
+# Keep a host vNIC on the switch so the host stays reachable over the same uplink.
+hyperv_host_switch_allow_management_os: true
+hyperv_host_numa_spanning: false
+
+# VMs created from a sysprepped golden VHDX via a differencing disk.
+hyperv_host_vms: []
+#  - name: build-agent-01
+#    template_vhdx: 'D:\Templates\ws2022-core.vhdx'
+#    memory_mb: 4096
+#    cpus: 2
+#    vlan_id: 120
+#    state: running

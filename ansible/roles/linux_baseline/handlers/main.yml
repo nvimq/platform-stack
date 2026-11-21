@@ -1,0 +1,33 @@
+---
+- name: Refresh apt cache
+  ansible.builtin.apt:
+    update_cache: true
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: linux_baseline_manage_services | bool
+
+- name: Reload sshd
+  ansible.builtin.service:
+    name: "{{ 'ssh' if ansible_facts['os_family'] == 'Debian' else 'sshd' }}"
+    state: reloaded
+  when: linux_baseline_manage_services | bool
+
+- name: Restart chrony
+  ansible.builtin.service:
+    name: "{{ 'chrony' if ansible_facts['os_family'] == 'Debian' else 'chronyd' }}"
+    state: restarted
+  when: linux_baseline_manage_services | bool
+
+- name: Restart node_exporter
+  ansible.builtin.systemd_service:
+    name: node_exporter
+    state: restarted
+  when: linux_baseline_manage_services | bool
+
+- name: Restart fluent-bit
+  ansible.builtin.systemd_service:
+    name: fluent-bit
+    state: restarted
+  when: linux_baseline_manage_services | bool

@@ -1,0 +1,35 @@
+---
+# Ships the PlatformOps module from this repo so operators (and scheduled
+# tasks) have Get-HostHealth / Restart-UnhealthyService / Test-Endpoint on every host.
+- name: Install PlatformOps PowerShell module
+  ansible.windows.win_copy:
+    src: "{{ windows_baseline_platformops_src }}"
+    dest: C:\Program Files\WindowsPowerShell\Modules\PlatformOps\
+
+- name: Export host health as windows_exporter textfile metrics every 5 minutes
+  community.windows.win_scheduled_task:
+    name: PlatformOps-HostHealth
+    path: \Platform\
+    description: Writes Get-HostHealth status to windows_exporter textfile collector
+    actions:
+      - path: powershell.exe
+        arguments: >-
+          -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command
+          "Import-Module PlatformOps;
+          $h = Get-HostHealth;
+          $v = @{OK=0;Warning=1;Critical=2}[$h.Status];
+          $t = 'C:\Program Files\windows_exporter\textfile_inputs\platformops.prom';
+          Set-Content -Path ($t + '.tmp') -Value ('# TYPE platformops_host_health_status gauge', ('platformops_host_health_status ' + $v)) -Encoding ascii;
+          Move-Item -Force ($t + '.tmp') $t"
+    triggers:
+      - type: boot
+      - type: daily
+        start_boundary: "2026-01-01T00:00:00"
+        repetition:
+          interval: PT5M
+          duration: P1D
+    username: SYSTEM
+    run_level: highest
+    multiple_instances: 2 # ignore new if one is still running
+    state: present
+    enabled: true

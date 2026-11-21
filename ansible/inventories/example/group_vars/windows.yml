@@ -1,0 +1,21 @@
+---
+# WinRM over HTTPS (5986). In a domain prefer Kerberos: no password hashes on the
+# wire and no TrustedHosts hacks. NTLM is the fallback for workgroup hosts.
+ansible_connection: winrm
+ansible_port: 5986
+ansible_winrm_scheme: https
+ansible_winrm_transport: kerberos
+ansible_winrm_message_encryption: auto
+# Hosts present a certificate from the internal CA; point at its bundle.
+# Use "ignore" ONLY for a bootstrap run against a self-signed listener.
+ansible_winrm_server_cert_validation: validate
+ansible_winrm_ca_trust_path: /etc/pki/corp-root-ca.pem
+ansible_winrm_operation_timeout_sec: 60
+ansible_winrm_read_timeout_sec: 70
+ansible_user: svc-ansible@CORP.EXAMPLE
+# Password comes from Ansible Vault / CI masked variable, never from git:
+# ansible_password: "{{ vault_windows_ansible_password }}"
+ansible_shell_type: powershell
+
+windows_baseline_fluentbit_opensearch_host: "{{ platform_opensearch_host }}"
+windows_baseline_fluentbit_opensearch_port: "{{ platform_opensearch_port }}"

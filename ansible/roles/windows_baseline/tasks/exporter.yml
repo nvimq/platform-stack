@@ -1,0 +1,53 @@
+---
+- name: Ensure download directory exists
+  ansible.windows.win_file:
+    path: C:\ProgramData\platform\packages
+    state: directory
+
+- name: Download windows_exporter MSI
+  ansible.windows.win_get_url:
+    url: "{{ windows_baseline_exporter_release_url }}/windows_exporter-{{ windows_baseline_exporter_version }}-{{ windows_baseline_exporter_arch }}.msi"
+    dest: "C:\\ProgramData\\platform\\packages\\windows_exporter-{{ windows_baseline_exporter_version }}.msi"
+    force: false
+
+# The MSI registers the "windows_exporter" service and opens its own firewall
+# rule; ENABLED_COLLECTORS picks what is scraped. Version check via the
+# installed binary keeps upgrades declarative (bump the version var).
+- name: Install windows_exporter
+  ansible.windows.win_package:
+    path: "C:\\ProgramData\\platform\\packages\\windows_exporter-{{ windows_baseline_exporter_version }}.msi"
+    arguments:
+      - ENABLED_COLLECTORS={{ windows_baseline_exporter_collectors }}
+      - LISTEN_PORT={{ windows_baseline_exporter_listen_port }}
+      - ADDLOCAL=FirewallException
+    creates_path: 'C:\Program Files\windows_exporter\windows_exporter.exe'
+    creates_version: "{{ windows_baseline_exporter_version }}"
+    state: present
+
+- name: Restrict scrape port to monitoring networks
+  community.windows.win_firewall_rule:
+    name: "windows_exporter (platform)"
+    localport: "{{ windows_baseline_exporter_listen_port }}"
+    remoteip: "{{ windows_baseline_exporter_allowed_sources | join(',') }}"
+    protocol: tcp
+    direction: in
+    action: allow
+    state: present
+    enabled: true
+
+- name: Ensure windows_exporter textfile directory exists
+  ansible.windows.win_file:
+    path: C:\Program Files\windows_exporter\textfile_inputs
+    state: directory
+
+- name: Ensure windows_exporter service is running with automatic start and restart on failure
+  ansible.windows.win_service:
+    name: windows_exporter
+    start_mode: auto
+    state: started
+    failure_actions:
+      - type: restart
+        delay_ms: 5000
+      - type: restart
+        delay_ms: 30000
+    failure_reset_period_sec: 86400

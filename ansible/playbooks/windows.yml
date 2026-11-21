@@ -1,0 +1,7 @@
+---
+- name: Apply Windows baseline
+  hosts: windows
+  serial: "25%"
+  max_fail_percentage: 0
+  roles:
+    - role: windows_baseline

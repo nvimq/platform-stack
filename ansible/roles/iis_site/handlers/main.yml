@@ -1,0 +1,5 @@
+---
+- name: Recycle app pool
+  microsoft.iis.web_app_pool:
+    name: "{{ iis_site_name }}"
+    state: restarted

@@ -1,0 +1,84 @@
+---
+# Idempotent PowerShell: the script reports $Ansible.Changed only when it
+# actually modified something, so reruns show "ok", not "changed".
+- name: Ensure WinRM HTTPS listener with the expected certificate
+  ansible.windows.win_powershell:
+    parameters:
+      Thumbprint: "{{ windows_baseline_winrm_cert_thumbprint }}"
+      Port: "{{ windows_baseline_winrm_https_port }}"
+    script: |
+      [CmdletBinding()]
+      param([string]$Thumbprint, [int]$Port)
+      $ErrorActionPreference = 'Stop'
+      $fqdn = [System.Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName
+
+      if (-not $Thumbprint) {
+          # Reuse a previously generated self-signed cert instead of minting one per run.
+          $cert = Get-ChildItem Cert:\LocalMachine\My |
+              Where-Object { $_.Subject -eq "CN=$fqdn" -and $_.NotAfter -gt (Get-Date).AddDays(30) -and $_.HasPrivateKey } |
+              Sort-Object NotAfter -Descending | Select-Object -First 1
+          if (-not $cert) {
+              $cert = New-SelfSignedCertificate -DnsName $fqdn, $env:COMPUTERNAME -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddYears(2)
+              $Ansible.Changed = $true
+          }
+          $Thumbprint = $cert.Thumbprint
+      }
+      elseif (-not (Test-Path "Cert:\LocalMachine\My\$Thumbprint")) {
+          throw "Certificate $Thumbprint not found in LocalMachine\My"
+      }
+
+      $listener = Get-ChildItem WSMan:\localhost\Listener |
+          Where-Object { ($_.Keys -contains 'Transport=HTTPS') }
+      if ($listener) {
+          $current = (Get-ChildItem "WSMan:\localhost\Listener\$($listener.Name)" | Where-Object Name -eq 'CertificateThumbprint').Value
+          $currentPort = (Get-ChildItem "WSMan:\localhost\Listener\$($listener.Name)" | Where-Object Name -eq 'Port').Value
+          if ($current -ne $Thumbprint -or [int]$currentPort -ne $Port) {
+              Remove-Item "WSMan:\localhost\Listener\$($listener.Name)" -Recurse -Force
+              $listener = $null
+          }
+      }
+      if (-not $listener) {
+          New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $Thumbprint -Port $Port -Force | Out-Null
+          $Ansible.Changed = $true
+      }
+
+      # Never allow unencrypted traffic or Basic auth over the wire.
+      foreach ($setting in @(@{ Path = 'WSMan:\localhost\Service\AllowUnencrypted'; Value = 'false' },
+                             @{ Path = 'WSMan:\localhost\Service\Auth\Basic'; Value = 'false' },
+                             @{ Path = 'WSMan:\localhost\Service\Auth\CredSSP'; Value = 'false' })) {
+          if ((Get-Item $setting.Path).Value -ne $setting.Value) {
+              Set-Item -Path $setting.Path -Value $setting.Value
+              $Ansible.Changed = $true
+          }
+      }
+      $Ansible.Result = @{ thumbprint = $Thumbprint; port = $Port }
+  register: windows_baseline_winrm
+
+- name: Allow WinRM HTTPS from management networks
+  community.windows.win_firewall_rule:
+    name: "WinRM HTTPS (platform)"
+    localport: "{{ windows_baseline_winrm_https_port }}"
+    remoteip: "{{ windows_baseline_winrm_allowed_sources | join(',') }}"
+    protocol: tcp
+    direction: in
+    action: allow
+    profiles: [domain, private]
+    state: present
+    enabled: true
+
+# Removing the HTTP listener while connected over HTTP would cut the
+# current session, so it only runs when Ansible is already on HTTPS.
+- name: Remove WinRM HTTP listener
+  ansible.windows.win_powershell:
+    script: |
+      $http = Get-ChildItem WSMan:\localhost\Listener | Where-Object { $_.Keys -contains 'Transport=HTTP' }
+      if ($http) {
+          $http | ForEach-Object { Remove-Item "WSMan:\localhost\Listener\$($_.Name)" -Recurse -Force }
+          $Ansible.Changed = $true
+      }
+      else {
+          $Ansible.Changed = $false
+      }
+  when:
+    - windows_baseline_winrm_remove_http_listener | bool
+    - (ansible_winrm_scheme | default('https')) == 'https'

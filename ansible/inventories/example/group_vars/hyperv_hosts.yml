@@ -1,0 +1,10 @@
+---
+hyperv_host_vm_path: 'D:\Hyper-V'
+hyperv_host_vhd_path: 'D:\Hyper-V\Virtual Hard Disks'
+hyperv_host_switch_name: External
+hyperv_host_vms:
+  - name: build-agent-01
+    template_vhdx: 'D:\Templates\ws2022-core.vhdx'
+    memory_mb: 4096
+    cpus: 2
+    vlan_id: 120

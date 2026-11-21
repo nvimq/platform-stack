@@ -1,0 +1,9 @@
+---
+- name: Apply Linux baseline
+  hosts: linux
+  become: true
+  # Roll out in batches so a bad change cannot take every node down at once.
+  serial: "25%"
+  max_fail_percentage: 0
+  roles:
+    - role: linux_baseline

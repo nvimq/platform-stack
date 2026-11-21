@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: linux_baseline
+  namespace: nvimq
+  author: Nurdaulet Bolat
+  description: Linux host baseline - admin users, SSH hardening, chrony, automatic security updates, node_exporter, Fluent Bit to OpenSearch.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Ubuntu
+      versions: [jammy, noble]
+    - name: Debian
+      versions: [bookworm]
+    - name: EL
+      versions: ["9"]
+  galaxy_tags: [baseline, hardening, monitoring, logging]
+dependencies: []

@@ -1,0 +1,10 @@
+---
+# Rolling deploy of the legacy app: one server at a time, taken out of the
+# load balancer pool by the health check failing during recycle.
+# Usage from CI:  ansible-playbook playbooks/iis.yml -e iis_site_version=1.4.2 -e iis_site_artifact_checksum=sha256:...
+- name: Deploy IIS site
+  hosts: iis_servers
+  serial: 1
+  max_fail_percentage: 0
+  roles:
+    - role: iis_site

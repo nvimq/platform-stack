@@ -1,0 +1,50 @@
+---
+# Molecule scenario: converge the role in a systemd-enabled Ubuntu 24.04
+# container, check idempotence, then verify services really work.
+dependency:
+  name: galaxy
+  options:
+    requirements-file: ${MOLECULE_PROJECT_DIRECTORY}/../../requirements.yml
+driver:
+  name: docker
+platforms:
+  - name: linux-baseline-noble
+    image: geerlingguy/docker-ubuntu2404-ansible:latest
+    pre_build_image: true
+    # systemd as PID 1 needs a writable cgroup tree.
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    command: ""
+    tmpfs:
+      - /run
+      - /tmp
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/..
+  inventory:
+    host_vars:
+      linux-baseline-noble:
+        linux_baseline_admin_users:
+          - name: molecule-admin
+            ssh_keys:
+              - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMoleculeTestKeyOnlyNotARealKey00000000000 molecule"
+        linux_baseline_absent_users: [olduser]
+        linux_baseline_fluentbit_opensearch_host: 127.0.0.1
+        linux_baseline_fluentbit_opensearch_tls: false
+        linux_baseline_timezone: Etc/UTC
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

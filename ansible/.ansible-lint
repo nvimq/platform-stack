@@ -1,0 +1,10 @@
+---
+profile: production
+exclude_paths:
+  - .ansible_facts/
+  - .cache/
+kinds:
+  - playbook: "playbooks/*.yml"
+mock_roles: []
+warn_list: []
+skip_list: []

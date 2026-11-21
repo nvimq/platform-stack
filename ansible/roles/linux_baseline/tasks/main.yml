@@ -1,0 +1,39 @@
+---
+- name: Validate supported OS family
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] in ['Debian', 'RedHat']
+    fail_msg: "linux_baseline supports Debian/Ubuntu and RHEL-family hosts, got {{ ansible_facts['os_family'] }}"
+    quiet: true
+
+- name: Refresh apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  when: ansible_facts['os_family'] == 'Debian'
+
+- name: Users
+  ansible.builtin.import_tasks: users.yml
+  tags: [users]
+
+- name: SSH hardening
+  ansible.builtin.import_tasks: ssh.yml
+  tags: [ssh]
+
+- name: Time sync
+  ansible.builtin.import_tasks: chrony.yml
+  tags: [time]
+
+- name: Automatic security updates
+  ansible.builtin.import_tasks: updates.yml
+  when: linux_baseline_unattended_upgrades | bool
+  tags: [updates]
+
+- name: Prometheus node_exporter
+  ansible.builtin.import_tasks: node_exporter.yml
+  when: linux_baseline_node_exporter_enabled | bool
+  tags: [node_exporter, monitoring]
+
+- name: Fluent Bit
+  ansible.builtin.import_tasks: fluentbit.yml
+  when: linux_baseline_fluentbit_enabled | bool
+  tags: [fluentbit, logging]

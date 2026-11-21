@@ -1,0 +1,22 @@
+---
+- name: WinRM over HTTPS
+  ansible.builtin.import_tasks: winrm.yml
+  tags: [winrm]
+
+- name: Prometheus windows_exporter
+  ansible.builtin.import_tasks: exporter.yml
+  tags: [windows_exporter, monitoring]
+
+- name: Windows Update policy
+  ansible.builtin.import_tasks: windows_update.yml
+  tags: [updates]
+
+- name: Fluent Bit for Windows Event Log
+  ansible.builtin.import_tasks: fluentbit.yml
+  when: windows_baseline_fluentbit_enabled | bool
+  tags: [fluentbit, logging]
+
+- name: PlatformOps PowerShell module
+  ansible.builtin.import_tasks: platformops.yml
+  when: windows_baseline_platformops_enabled | bool
+  tags: [platformops]

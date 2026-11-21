@@ -1,0 +1,5 @@
+---
+# Central log/metrics endpoints shared by Linux and Windows hosts.
+platform_opensearch_host: opensearch.corp.example
+platform_opensearch_port: 9200
+platform_environment: prod

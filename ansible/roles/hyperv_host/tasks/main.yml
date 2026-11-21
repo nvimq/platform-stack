@@ -1,0 +1,114 @@
+---
+- name: Ensure Hyper-V role and management tools are installed
+  ansible.windows.win_feature:
+    name:
+      - Hyper-V
+      - Hyper-V-PowerShell
+    include_management_tools: true
+    state: present
+  register: hyperv_host_feature
+
+# Enabling Hyper-V installs the hypervisor under the OS: a reboot is mandatory.
+- name: Reboot to load the hypervisor
+  ansible.windows.win_reboot:
+    reboot_timeout: 1800
+  when: hyperv_host_feature.reboot_required
+
+- name: Ensure VM and VHD folders exist
+  ansible.windows.win_file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - "{{ hyperv_host_vm_path }}"
+    - "{{ hyperv_host_vhd_path }}"
+
+- name: Configure host defaults
+  microsoft.hyperv.hv_host:
+    virtual_machine_path: "{{ hyperv_host_vm_path }}"
+    virtual_hard_disk_path: "{{ hyperv_host_vhd_path }}"
+    numa_spanning_enabled: "{{ hyperv_host_numa_spanning }}"
+    enable_enhanced_session_mode: false
+
+- name: Ensure external virtual switch (SET when several uplinks)
+  microsoft.hyperv.hv_vswitch:
+    name: "{{ hyperv_host_switch_name }}"
+    switch_type: external
+    net_adapter_names: "{{ hyperv_host_uplink_adapters }}"
+    enable_embedded_teaming: "{{ hyperv_host_uplink_adapters | length > 1 }}"
+    allow_management_os: "{{ hyperv_host_switch_allow_management_os }}"
+    minimum_bandwidth_mode: Weight
+    state: present
+
+- name: Ensure differencing disks from golden image
+  microsoft.hyperv.hv_vhd:
+    path: "{{ hyperv_host_vhd_path }}\\{{ item.name }}.vhdx"
+    parent_path: "{{ item.template_vhdx }}"
+    vhd_type: Differencing
+    state: present
+  loop: "{{ hyperv_host_vms }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Ensure VMs exist
+  microsoft.hyperv.hv_vm:
+    name: "{{ item.name }}"
+    generation: 2
+    memory_startup_bytes: "{{ item.memory_mb * 1024 * 1024 }}"
+    notes: "managed by ansible (hyperv_host)"
+    state: present
+  loop: "{{ hyperv_host_vms }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# hv_vm creates the VM shell; CPU count, disk attachment and boot order are
+# set with the Hyper-V cmdlets, reporting change only on drift.
+- name: Configure VM hardware
+  ansible.windows.win_powershell:
+    parameters:
+      Name: "{{ item.name }}"
+      Cpus: "{{ item.cpus | default(2) }}"
+      Vhdx: "{{ hyperv_host_vhd_path }}\\{{ item.name }}.vhdx"
+    script: |
+      param([string]$Name, [int]$Cpus, [string]$Vhdx)
+      $ErrorActionPreference = 'Stop'
+      $vm = Get-VM -Name $Name
+      $Ansible.Changed = $false
+      if ($vm.ProcessorCount -ne $Cpus) {
+          if ($vm.State -ne 'Off') { throw "Changing vCPU count on $Name requires the VM to be off" }
+          Set-VMProcessor -VM $vm -Count $Cpus
+          $Ansible.Changed = $true
+      }
+      $disk = Get-VMHardDiskDrive -VM $vm | Where-Object Path -eq $Vhdx
+      if (-not $disk) {
+          $disk = Add-VMHardDiskDrive -VM $vm -ControllerType SCSI -Path $Vhdx -Passthru
+          Set-VMFirmware -VM $vm -FirstBootDevice $disk -EnableSecureBoot On -SecureBootTemplate MicrosoftWindows
+          $Ansible.Changed = $true
+      }
+      if (-not (Get-VMSnapshot -VM $vm -ErrorAction SilentlyContinue) -and $vm.CheckpointType -ne 'Production') {
+          Set-VM -VM $vm -CheckpointType Production
+          $Ansible.Changed = $true
+      }
+  loop: "{{ hyperv_host_vms }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Connect VM network adapters to the switch and VLAN
+  microsoft.hyperv.hv_network_adapter:
+    vm_name: "{{ item.name }}"
+    name: Network Adapter
+    switch_name: "{{ hyperv_host_switch_name }}"
+    vlan_mode: "{{ 'Access' if (item.vlan_id | default(0)) > 0 else 'Untagged' }}"
+    vlan_id: "{{ item.vlan_id | default(omit) }}"
+    mac_address_spoofing: false
+    state: present
+  loop: "{{ hyperv_host_vms }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Ensure VM power state
+  microsoft.hyperv.hv_vm_state:
+    name: "{{ item.name }}"
+    state: "{{ item.state | default('running') }}"
+  loop: "{{ hyperv_host_vms }}"
+  loop_control:
+    label: "{{ item.name }}"

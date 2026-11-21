@@ -1,0 +1,44 @@
+# {{ ansible_managed }}
+[SERVICE]
+    Flush          5
+    Log_Level      info
+    HTTP_Server    On
+    HTTP_Listen    127.0.0.1
+    HTTP_Port      2020
+    storage.path   C:\ProgramData\fluent-bit\state\buffer
+
+# winevtlog uses the modern EvtQuery API (supports channels like
+# Microsoft-Windows-PowerShell/Operational, unlike the legacy winlog input).
+[INPUT]
+    Name           winevtlog
+    Tag            win.eventlog
+    Channels       {{ windows_baseline_fluentbit_channels }}
+    Interval_Sec   1
+    DB             C:\ProgramData\fluent-bit\state\winevtlog.sqlite
+    Read_Existing_Events Off
+    Render_Event_As_XML  Off
+    storage.type   filesystem
+
+[FILTER]
+    Name           record_modifier
+    Match          win.*
+    Record         hostname {{ ansible_facts['hostname'] | default(inventory_hostname) }}
+    Record         environment {{ platform_environment | default('dev') }}
+    Record         source windows
+
+[OUTPUT]
+    Name           opensearch
+    Match          win.*
+    Host           {{ windows_baseline_fluentbit_opensearch_host }}
+    Port           {{ windows_baseline_fluentbit_opensearch_port }}
+    tls            {{ 'On' if windows_baseline_fluentbit_opensearch_tls else 'Off' }}
+    tls.verify     On
+{% if windows_baseline_fluentbit_opensearch_user %}
+    HTTP_User      {{ windows_baseline_fluentbit_opensearch_user }}
+    HTTP_Passwd    {{ windows_baseline_fluentbit_opensearch_password }}
+{% endif %}
+    Logstash_Format On
+    Logstash_Prefix {{ windows_baseline_fluentbit_index_prefix }}
+    Suppress_Type_Name On
+    Replace_Dots   On
+    Retry_Limit    10

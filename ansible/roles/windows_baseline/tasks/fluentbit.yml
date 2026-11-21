@@ -1,0 +1,46 @@
+---
+- name: Download Fluent Bit for Windows
+  ansible.windows.win_get_url:
+    url: "https://packages.fluentbit.io/windows/fluent-bit-{{ windows_baseline_fluentbit_version }}-win64.zip"
+    dest: "C:\\ProgramData\\platform\\packages\\fluent-bit-{{ windows_baseline_fluentbit_version }}-win64.zip"
+    force: false
+
+- name: Unpack Fluent Bit
+  community.windows.win_unzip:
+    src: "C:\\ProgramData\\platform\\packages\\fluent-bit-{{ windows_baseline_fluentbit_version }}-win64.zip"
+    dest: C:\ProgramData\platform\fluent-bit-unpack
+    creates: "C:\\ProgramData\\platform\\fluent-bit-unpack\\fluent-bit-{{ windows_baseline_fluentbit_version }}-win64\\bin\\fluent-bit.exe"
+
+- name: Install Fluent Bit binaries
+  ansible.windows.win_copy:
+    src: "C:\\ProgramData\\platform\\fluent-bit-unpack\\fluent-bit-{{ windows_baseline_fluentbit_version }}-win64\\"
+    dest: "{{ windows_baseline_fluentbit_install_dir }}\\"
+    remote_src: true
+  notify: Restart fluent-bit (windows)
+
+- name: Ensure Fluent Bit config and state directories exist
+  ansible.windows.win_file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - "{{ windows_baseline_fluentbit_install_dir }}\\conf"
+    - C:\ProgramData\fluent-bit\state
+
+- name: Deploy Fluent Bit configuration
+  ansible.windows.win_template:
+    src: fluent-bit-windows.conf.j2
+    dest: "{{ windows_baseline_fluentbit_install_dir }}\\conf\\fluent-bit.conf"
+  notify: Restart fluent-bit (windows)
+
+- name: Register Fluent Bit as a Windows service
+  ansible.windows.win_service:
+    name: fluent-bit
+    display_name: Fluent Bit
+    description: Ships Windows Event Log to OpenSearch (managed by Ansible)
+    path: '"{{ windows_baseline_fluentbit_install_dir }}\bin\fluent-bit.exe" -c "{{ windows_baseline_fluentbit_install_dir }}\conf\fluent-bit.conf"'
+    start_mode: delayed
+    state: started
+    failure_actions:
+      - type: restart
+        delay_ms: 10000
+    failure_reset_period_sec: 86400

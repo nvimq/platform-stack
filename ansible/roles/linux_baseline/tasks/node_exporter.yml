@@ -1,0 +1,75 @@
+---
+- name: Compute node_exporter download facts
+  ansible.builtin.set_fact:
+    linux_baseline_node_exporter_arch: "{{ linux_baseline_node_exporter_arch_map[ansible_facts['architecture']] }}"
+    linux_baseline_node_exporter_url_base: "https://github.com/prometheus/node_exporter/releases/download/v{{ linux_baseline_node_exporter_version }}"
+
+- name: Ensure node_exporter system user exists
+  ansible.builtin.user:
+    name: node_exporter
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: Check installed node_exporter version
+  ansible.builtin.command: /usr/local/bin/node_exporter --version
+  register: linux_baseline_node_exporter_installed
+  changed_when: false
+  failed_when: false
+
+- name: Install node_exporter binary
+  when: >-
+    linux_baseline_node_exporter_installed.rc != 0 or
+    ('version ' ~ linux_baseline_node_exporter_version) not in linux_baseline_node_exporter_installed.stdout
+  block:
+    - name: Download node_exporter (checksum verified against the release's sha256sums.txt)
+      ansible.builtin.get_url:
+        url: >-
+          {{ linux_baseline_node_exporter_url_base }}/node_exporter-{{ linux_baseline_node_exporter_version
+          }}.linux-{{ linux_baseline_node_exporter_arch }}.tar.gz
+        dest: "/tmp/node_exporter-{{ linux_baseline_node_exporter_version }}.tar.gz"
+        checksum: "sha256:{{ linux_baseline_node_exporter_url_base }}/sha256sums.txt"
+        mode: "0644"
+
+    - name: Unpack node_exporter
+      ansible.builtin.unarchive:
+        src: "/tmp/node_exporter-{{ linux_baseline_node_exporter_version }}.tar.gz"
+        dest: /tmp
+        remote_src: true
+
+    - name: Install node_exporter binary
+      ansible.builtin.copy:
+        src: "/tmp/node_exporter-{{ linux_baseline_node_exporter_version }}.linux-{{ linux_baseline_node_exporter_arch }}/node_exporter"
+        dest: /usr/local/bin/node_exporter
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Restart node_exporter
+
+- name: Ensure textfile collector directory exists
+  ansible.builtin.file:
+    path: /var/lib/node_exporter/textfile
+    state: directory
+    owner: node_exporter
+    group: node_exporter
+    mode: "0755"
+
+- name: Deploy node_exporter systemd unit
+  ansible.builtin.template:
+    src: node_exporter.service.j2
+    dest: /etc/systemd/system/node_exporter.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart node_exporter
+
+- name: Ensure node_exporter is running and enabled
+  ansible.builtin.systemd_service:
+    name: node_exporter
+    state: started
+    enabled: true
+    daemon_reload: true
+  when: linux_baseline_manage_services | bool

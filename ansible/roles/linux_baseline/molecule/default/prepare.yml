@@ -1,0 +1,9 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Create a user that the role must remove (offboarding test)
+      ansible.builtin.user:
+        name: olduser
+        state: present

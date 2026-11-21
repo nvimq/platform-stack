@@ -1,0 +1,6 @@
+---
+iis_site_name: legacy-billing
+iis_site_hostname: billing.corp.example
+iis_site_https_cert_thumbprint: "0000000000000000000000000000000000000000" # placeholder
+iis_site_artifact_url: "https://artifacts.corp.example/legacy-billing/{{ iis_site_version }}/legacy-billing.zip"
+iis_site_version: "1.0.0"

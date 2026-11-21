@@ -1,0 +1,12 @@
+---
+- name: Linux baseline
+  ansible.builtin.import_playbook: linux.yml
+
+- name: Windows baseline
+  ansible.builtin.import_playbook: windows.yml
+
+- name: Hyper-V hosts
+  ansible.builtin.import_playbook: hyperv.yml
+
+- name: IIS sites
+  ansible.builtin.import_playbook: iis.yml

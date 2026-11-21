@@ -1,0 +1,63 @@
+---
+- name: Fluent Bit package repository (Debian family)
+  when: ansible_facts['os_family'] == 'Debian'
+  block:
+    - name: Ensure deb822_repository prerequisites are installed
+      ansible.builtin.apt:
+        name: [python3-debian, ca-certificates]
+        state: present
+
+    - name: Add Fluent Bit apt repository (deb822, key pinned to the repo)
+      ansible.builtin.deb822_repository:
+        name: fluent-bit
+        types: [deb]
+        uris: "https://packages.fluentbit.io/{{ ansible_facts['distribution'] | lower }}/{{ ansible_facts['distribution_release'] }}"
+        suites: ["{{ ansible_facts['distribution_release'] }}"]
+        components: [main]
+        signed_by: https://packages.fluentbit.io/fluentbit.key
+        state: present
+      notify: Refresh apt cache
+
+    - name: Refresh apt cache before installing from the new repository
+      ansible.builtin.meta: flush_handlers
+
+- name: Add Fluent Bit yum repository (RHEL family)
+  ansible.builtin.yum_repository:
+    name: fluent-bit
+    description: Fluent Bit
+    baseurl: "https://packages.fluentbit.io/centos/$releasever/"
+    gpgkey: https://packages.fluentbit.io/fluentbit.key
+    gpgcheck: true
+  when: ansible_facts['os_family'] == 'RedHat'
+
+- name: Ensure Fluent Bit is installed
+  ansible.builtin.package:
+    name: fluent-bit
+    state: present
+
+- name: Ensure Fluent Bit state directory exists
+  ansible.builtin.file:
+    path: /var/lib/fluent-bit/buffer
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Deploy Fluent Bit configuration
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/fluent-bit/{{ item }}"
+    owner: root
+    group: root
+    mode: "0640" # may contain the OpenSearch password
+  loop:
+    - fluent-bit.conf
+    - parsers-platform.conf
+  notify: Restart fluent-bit
+
+- name: Ensure Fluent Bit is running and enabled
+  ansible.builtin.systemd_service:
+    name: fluent-bit
+    state: started
+    enabled: true
+  when: linux_baseline_manage_services | bool

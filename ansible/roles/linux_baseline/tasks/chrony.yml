@@ -1,0 +1,26 @@
+---
+- name: Ensure chrony is installed
+  ansible.builtin.package:
+    name: chrony
+    state: present
+
+- name: Set timezone
+  community.general.timezone:
+    name: "{{ linux_baseline_timezone }}"
+  when: linux_baseline_manage_services | bool
+
+- name: Deploy chrony configuration
+  ansible.builtin.template:
+    src: chrony.conf.j2
+    dest: "{{ '/etc/chrony/chrony.conf' if ansible_facts['os_family'] == 'Debian' else '/etc/chrony.conf' }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart chrony
+
+- name: Ensure chrony is running and enabled
+  ansible.builtin.service:
+    name: "{{ 'chrony' if ansible_facts['os_family'] == 'Debian' else 'chronyd' }}"
+    state: started
+    enabled: true
+  when: linux_baseline_manage_services | bool

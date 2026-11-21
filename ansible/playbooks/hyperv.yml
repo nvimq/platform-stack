@@ -1,0 +1,7 @@
+---
+- name: Configure Hyper-V hosts
+  hosts: hyperv_hosts
+  # One host at a time: a reboot after enabling Hyper-V must not hit the whole cluster.
+  serial: 1
+  roles:
+    - role: hyperv_host

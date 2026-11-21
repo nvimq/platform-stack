@@ -1,0 +1,44 @@
+---
+- name: Determine admin group for this OS family
+  ansible.builtin.set_fact:
+    linux_baseline_admin_group: "{{ 'sudo' if ansible_facts['os_family'] == 'Debian' else 'wheel' }}"
+
+- name: Ensure admin users exist
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    groups: "{{ linux_baseline_admin_group }}"
+    append: true
+    shell: /bin/bash
+    create_home: true
+    state: present
+  loop: "{{ linux_baseline_admin_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Ensure SSH keys for admin users (exclusive)
+  ansible.posix.authorized_key:
+    user: "{{ item.name }}"
+    key: "{{ item.ssh_keys | join('\n') }}"
+    exclusive: true
+    state: present
+  loop: "{{ linux_baseline_admin_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Ensure offboarded users are removed
+  ansible.builtin.user:
+    name: "{{ item }}"
+    state: absent
+    remove: true
+  loop: "{{ linux_baseline_absent_users }}"
+
+- name: Configure sudo for the admin group
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/10-platform-admins
+    content: |
+      # Managed by Ansible (linux_baseline)
+      %{{ linux_baseline_admin_group }} ALL=(ALL:ALL) {{ 'NOPASSWD: ' if linux_baseline_sudo_nopasswd else '' }}ALL
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s

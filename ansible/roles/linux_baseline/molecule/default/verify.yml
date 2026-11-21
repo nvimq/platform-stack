@@ -1,0 +1,82 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Collect service state
+      ansible.builtin.service_facts:
+
+    - name: Services are running
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['node_exporter.service'].state == 'running'
+          - ansible_facts.services['chrony.service'].state == 'running'
+          - ansible_facts.services['fluent-bit.service'].state == 'running'
+        fail_msg: "expected node_exporter, chrony and fluent-bit to be running"
+
+    - name: Node_exporter serves metrics
+      ansible.builtin.uri:
+        url: http://127.0.0.1:9100/metrics
+        return_content: true
+      register: linux_baseline_verify_metrics
+      retries: 5
+      delay: 2
+      until: linux_baseline_verify_metrics.status == 200
+
+    - name: Metrics contain host and systemd collectors
+      ansible.builtin.assert:
+        that:
+          - "'node_cpu_seconds_total' in linux_baseline_verify_metrics.content"
+          - "'node_systemd_unit_state' in linux_baseline_verify_metrics.content"
+
+    - name: Fluent Bit health endpoint is up
+      ansible.builtin.uri:
+        url: http://127.0.0.1:2020/api/v1/health
+      register: linux_baseline_verify_fb_health
+      retries: 5
+      delay: 2
+      until: linux_baseline_verify_fb_health.status == 200
+
+    - name: Read effective sshd configuration
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: linux_baseline_verify_sshd
+      changed_when: false
+
+    - name: Effective sshd configuration is hardened
+      ansible.builtin.assert:
+        that:
+          - "'permitrootlogin no' in linux_baseline_verify_sshd.stdout_lines"
+          - "'passwordauthentication no' in linux_baseline_verify_sshd.stdout_lines"
+          - "'x11forwarding no' in linux_baseline_verify_sshd.stdout_lines"
+
+    - name: Read admin user's authorized_keys
+      ansible.builtin.slurp:
+        src: /home/molecule-admin/.ssh/authorized_keys
+      register: linux_baseline_verify_keys
+
+    - name: Admin user has exactly the managed key
+      ansible.builtin.assert:
+        that:
+          - (linux_baseline_verify_keys.content | b64decode).strip().splitlines() | length == 1
+          - "'molecule' in (linux_baseline_verify_keys.content | b64decode)"
+
+    - name: Admin user is in the sudo group
+      ansible.builtin.command: id -nG molecule-admin
+      register: linux_baseline_verify_groups
+      changed_when: false
+      failed_when: "'sudo' not in linux_baseline_verify_groups.stdout.split()"
+
+    - name: Look up offboarded user
+      ansible.builtin.getent:
+        database: passwd
+        key: olduser
+        fail_key: false
+
+    - name: Offboarded user is gone
+      ansible.builtin.assert:
+        that: ansible_facts.getent_passwd['olduser'] is none
+
+    - name: Unattended upgrades configured for security pocket only
+      ansible.builtin.command: grep -c -- '-security' /etc/apt/apt.conf.d/52unattended-upgrades-platform
+      changed_when: false

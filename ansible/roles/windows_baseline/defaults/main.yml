@@ -1,0 +1,47 @@
+---
+# ILLUSTRATIVE / STATICALLY VALIDATED: this role passes ansible-lint and
+# --syntax-check but has not been converged against a real Windows Server
+# from this repository (no Windows host in the lab).
+
+# --- WinRM over HTTPS ------------------------------------------------------------
+# Thumbprint of a certificate already in Cert:\LocalMachine\My (issued by the
+# internal CA / AD CS auto-enrollment). Empty = create a self-signed one
+# (bootstrap/lab only; clients must then use server_cert_validation=ignore).
+windows_baseline_winrm_cert_thumbprint: ""
+windows_baseline_winrm_https_port: 5986
+windows_baseline_winrm_remove_http_listener: true
+# Source addresses allowed to reach WinRM (Ansible controllers, CI runners, jump hosts).
+windows_baseline_winrm_allowed_sources: ["10.0.0.0/8"]
+
+# --- windows_exporter --------------------------------------------------------------
+windows_baseline_exporter_version: "0.32.1"
+windows_baseline_exporter_release_url: >-
+  https://github.com/prometheus-community/windows_exporter/releases/download/v{{ windows_baseline_exporter_version }}
+windows_baseline_exporter_arch: amd64
+windows_baseline_exporter_collectors: "cpu,cs,logical_disk,memory,net,os,service,system,process,iis,hyperv,textfile"
+windows_baseline_exporter_listen_port: 9182
+windows_baseline_exporter_allowed_sources: ["10.0.0.0/8"]
+
+# --- Windows Update (policy registry keys, same as GPO would set) --------------------
+# AUOptions: 2 notify, 3 auto download + notify install, 4 auto download + scheduled install
+windows_baseline_wu_au_options: 3
+windows_baseline_wu_scheduled_day: 0      # 0 = every day, 1..7 = Sunday..Saturday
+windows_baseline_wu_scheduled_hour: 3
+windows_baseline_wu_no_auto_reboot_with_users: true
+windows_baseline_wu_server: ""            # e.g. https://wsus.corp.example:8531 ; empty = Microsoft Update
+
+# --- Fluent Bit (Windows Event Log -> OpenSearch) -------------------------------------
+windows_baseline_fluentbit_enabled: true
+windows_baseline_fluentbit_version: "5.2.0"
+windows_baseline_fluentbit_install_dir: 'C:\Program Files\fluent-bit'
+windows_baseline_fluentbit_channels: "System,Application,Security,Microsoft-Windows-PowerShell/Operational"
+windows_baseline_fluentbit_opensearch_host: opensearch.local
+windows_baseline_fluentbit_opensearch_port: 9200
+windows_baseline_fluentbit_opensearch_tls: true
+windows_baseline_fluentbit_opensearch_user: ""
+windows_baseline_fluentbit_opensearch_password: ""
+windows_baseline_fluentbit_index_prefix: logs-windows
+
+# --- PlatformOps PowerShell module (from powershell/ in this repo) -------------------
+windows_baseline_platformops_enabled: true
+windows_baseline_platformops_src: "{{ role_path }}/../../../powershell/PlatformOps/"

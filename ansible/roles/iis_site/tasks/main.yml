@@ -1,0 +1,130 @@
+---
+- name: Validate inputs
+  ansible.builtin.assert:
+    that:
+      - iis_site_artifact_url | length > 0
+      - iis_site_version is match('^[0-9A-Za-z._-]+$')
+    fail_msg: iis_site_artifact_url and a safe iis_site_version are required
+    quiet: true
+
+- name: Ensure IIS features are installed
+  ansible.windows.win_feature:
+    name: "{{ iis_site_features }}"
+    state: present
+  register: iis_site_features_result
+
+- name: Reboot if a feature install requires it
+  ansible.windows.win_reboot:
+  when: iis_site_features_result.reboot_required
+
+- name: Compute release paths
+  ansible.builtin.set_fact:
+    iis_site_release_dir: "{{ iis_site_root }}\\{{ iis_site_name }}\\releases\\{{ iis_site_version }}"
+    iis_site_zip: "{{ iis_site_root }}\\{{ iis_site_name }}\\artifacts\\{{ iis_site_name }}-{{ iis_site_version }}.zip"
+
+- name: Ensure site directories exist
+  ansible.windows.win_file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - "{{ iis_site_root }}\\{{ iis_site_name }}\\releases"
+    - "{{ iis_site_root }}\\{{ iis_site_name }}\\artifacts"
+    - "{{ iis_site_root }}\\{{ iis_site_name }}\\logs"
+
+- name: Download release artifact
+  ansible.windows.win_get_url:
+    url: "{{ iis_site_artifact_url }}"
+    dest: "{{ iis_site_zip }}"
+    checksum: "{{ (iis_site_artifact_checksum | split(':') | last) if iis_site_artifact_checksum else omit }}"
+    checksum_algorithm: "{{ 'sha256' if iis_site_artifact_checksum else omit }}"
+    force: false
+
+- name: Unpack release into its versioned folder
+  community.windows.win_unzip:
+    src: "{{ iis_site_zip }}"
+    dest: "{{ iis_site_release_dir }}"
+    creates: "{{ iis_site_release_dir }}\\web.config"
+
+- name: Ensure application pool
+  microsoft.iis.web_app_pool:
+    name: "{{ iis_site_name }}"
+    state: started
+    attributes:
+      managedRuntimeVersion: "{{ iis_site_app_pool_runtime }}"
+      managedPipelineMode: "{{ iis_site_app_pool_pipeline }}"
+      startMode: AlwaysRunning
+      autoStart: true
+      processModel.identityType: ApplicationPoolIdentity
+      processModel.idleTimeout: "{{ iis_site_app_pool_idle_timeout }}"
+      recycling.periodicRestart.time: "00:00:00"
+      recycling.periodicRestart.privateMemory: "{{ iis_site_app_pool_private_memory_kb }}"
+      recycling.logEventOnRecycle: Time,Memory,ConfigChange,IsapiUnhealthy,OnDemand,PrivateMemory
+
+# periodicRestart.schedule is a collection, which the module cannot set; appcmd
+# is idempotent here because we clear and re-add the single entry only on drift.
+- name: Schedule daily recycle at a fixed time
+  ansible.windows.win_powershell:
+    parameters:
+      Pool: "{{ iis_site_name }}"
+      Time: "{{ iis_site_app_pool_recycle_time }}"
+    script: |
+      param([string]$Pool, [string]$Time)
+      Import-Module WebAdministration
+      $path = "IIS:\AppPools\$Pool"
+      $current = @((Get-ItemProperty $path -Name recycling.periodicRestart.schedule).Collection | ForEach-Object { $_.value.ToString() })
+      if ($current.Count -ne 1 -or $current[0] -ne $Time) {
+          Clear-ItemProperty $path -Name recycling.periodicRestart.schedule
+          New-ItemProperty $path -Name recycling.periodicRestart.schedule -Value @{ value = $Time } | Out-Null
+          $Ansible.Changed = $true
+      }
+      else { $Ansible.Changed = $false }
+
+- name: Build binding list
+  ansible.builtin.set_fact:
+    iis_site_bindings: >-
+      {{ [{'ip': '*', 'port': iis_site_http_port, 'protocol': 'http', 'hostname': iis_site_hostname}]
+         + ([{'ip': '*', 'port': iis_site_https_port, 'protocol': 'https', 'hostname': iis_site_hostname,
+              'certificate_hash': iis_site_https_cert_thumbprint, 'certificate_store_name': 'My', 'use_sni': true}]
+            if iis_site_https_cert_thumbprint | length > 0 else []) }}
+
+- name: Ensure website points at the new release
+  microsoft.iis.website:
+    name: "{{ iis_site_name }}"
+    state: started
+    physical_path: "{{ iis_site_release_dir }}"
+    application_pool: "{{ iis_site_name }}"
+    preload_enabled: true
+    bindings:
+      set: "{{ iis_site_bindings }}"
+  register: iis_site_switch
+  notify: Recycle app pool
+
+- name: Flush handlers so the recycle happens before the health check
+  ansible.builtin.meta: flush_handlers
+
+- name: Health check through IIS (uses PlatformOps Test-Endpoint when installed)
+  ansible.windows.win_uri:
+    url: "http://localhost:{{ iis_site_http_port }}{{ iis_site_health_path }}"
+    headers:
+      Host: "{{ iis_site_hostname | default('localhost', true) }}"
+    status_code: "{{ iis_site_health_expected_status }}"
+  register: iis_site_health
+  retries: 10
+  delay: 6
+  until: iis_site_health is succeeded
+
+- name: Prune old releases
+  ansible.windows.win_powershell:
+    parameters:
+      ReleasesDir: "{{ iis_site_root }}\\{{ iis_site_name }}\\releases"
+      Keep: "{{ iis_site_keep_releases }}"
+      Current: "{{ iis_site_version }}"
+    script: |
+      param([string]$ReleasesDir, [int]$Keep, [string]$Current)
+      $old = Get-ChildItem $ReleasesDir -Directory |
+          Where-Object Name -ne $Current |
+          Sort-Object LastWriteTime -Descending |
+          Select-Object -Skip ($Keep - 1)
+      $Ansible.Changed = [bool]$old
+      $old | Remove-Item -Recurse -Force
+      $Ansible.Result = @($old.Name)

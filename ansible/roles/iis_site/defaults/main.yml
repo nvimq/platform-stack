@@ -1,0 +1,30 @@
+---
+# ILLUSTRATIVE / STATICALLY VALIDATED (no Windows host in the lab).
+# Deploys a legacy .NET Framework web app as a zip artifact into a versioned
+# folder, then atomically switches the IIS site's physical path to it.
+iis_site_name: legacy-app
+iis_site_version: "0.0.0"
+iis_site_artifact_url: ""           # zip produced by CI (msbuild /p:DeployOnBuild ... or dotnet publish)
+iis_site_artifact_checksum: ""      # "sha256:<hex>" from the CI job; empty = no verification
+iis_site_root: 'D:\Sites'
+iis_site_keep_releases: 5
+
+iis_site_hostname: ""
+iis_site_http_port: 80
+iis_site_https_port: 443
+iis_site_https_cert_thumbprint: ""  # empty = HTTP only
+
+iis_site_app_pool_runtime: v4.0     # .NET Framework CLR; "" = No Managed Code (ASP.NET Core behind ANCM)
+iis_site_app_pool_pipeline: Integrated
+iis_site_app_pool_idle_timeout: "00:00:00"     # never idle-unload a production app
+iis_site_app_pool_recycle_time: "03:00:00"     # daily recycle at 03:00 instead of every 29h
+iis_site_app_pool_private_memory_kb: 2097152   # recycle above 2 GiB private bytes
+
+iis_site_health_path: /health
+iis_site_health_expected_status: 200
+iis_site_features:
+  - Web-Server
+  - Web-Asp-Net45
+  - Web-Http-Logging
+  - Web-Request-Monitor
+  - Web-Mgmt-Console

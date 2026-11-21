@@ -1,0 +1,10 @@
+---
+ansible_user: ansible
+ansible_become: true
+
+linux_baseline_admin_users:
+  - name: nurdaulet
+    ssh_keys:
+      - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyReplaceMe nurdaulet@laptop"
+linux_baseline_fluentbit_opensearch_host: "{{ platform_opensearch_host }}"
+linux_baseline_fluentbit_opensearch_port: "{{ platform_opensearch_port }}"

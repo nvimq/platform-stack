@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+{% for server in linux_baseline_chrony_servers %}
+pool {{ server }} iburst
+{% endfor %}
+driftfile /var/lib/chrony/chrony.drift
+# Step the clock on boot if it is off by > 1s, slew afterwards.
+makestep 1.0 3
+rtcsync
+leapsectz right/UTC
+logdir /var/log/chrony

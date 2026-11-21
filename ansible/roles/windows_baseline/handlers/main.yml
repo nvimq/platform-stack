@@ -1,0 +1,5 @@
+---
+- name: Restart fluent-bit (windows)
+  ansible.windows.win_service:
+    name: fluent-bit
+    state: restarted
