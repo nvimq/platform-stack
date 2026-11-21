@@ -1,0 +1,152 @@
+{{- $t := .Values.thresholds }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: platform-hosts
+  labels:
+    {{- include "platform-observability.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: linux-hosts
+      rules:
+        - alert: NodeDown
+          expr: up{job=~"node-exporter|node|linux-hosts"} == 0
+          for: 3m
+          labels: { severity: page }
+          annotations:
+            summary: "node_exporter on {{ "{{" }} $labels.instance {{ "}}" }} is unreachable"
+        - alert: NodeFilesystemAlmostFull
+          expr: |
+            (
+              node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|fuse.*"}
+              / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|fuse.*"}
+            ) < {{ $t.diskFreeWarning }}
+            and node_filesystem_readonly == 0
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{" }} $labels.instance {{ "}}" }}:{{ "{{" }} $labels.mountpoint {{ "}}" }} has {{ "{{" }} $value | humanizePercentage {{ "}}" }} free"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "disk-full") }}
+        - alert: NodeFilesystemCriticallyFull
+          expr: |
+            (
+              node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|fuse.*"}
+              / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|fuse.*"}
+            ) < {{ $t.diskFreeCritical }}
+            and node_filesystem_readonly == 0
+          for: 5m
+          labels: { severity: page }
+          annotations:
+            summary: "{{ "{{" }} $labels.instance {{ "}}" }}:{{ "{{" }} $labels.mountpoint {{ "}}" }} is almost full"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "disk-full") }}
+        # Trend-based: catches a log file growing 10 GB/h long before the static threshold.
+        - alert: NodeFilesystemFillingUp
+          expr: |
+            predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|fuse.*"}[6h], 24 * 3600) < 0
+            and
+            (node_filesystem_avail_bytes / node_filesystem_size_bytes) < 0.4
+            and node_filesystem_readonly == 0
+          for: 1h
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{" }} $labels.instance {{ "}}" }}:{{ "{{" }} $labels.mountpoint {{ "}}" }} will be full within 24h at the current rate"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "disk-full") }}
+        - alert: NodeHighCpu
+          expr: 1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) > {{ $t.cpuWarning }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{" }} $labels.instance {{ "}}" }} CPU above {{ mulf $t.cpuWarning 100 }}% for 15m"
+        - alert: NodeMemoryPressure
+          expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < {{ $t.memoryAvailableWarning }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{" }} $labels.instance {{ "}}" }} has {{ "{{" }} $value | humanizePercentage {{ "}}" }} memory available"
+        - alert: NodeOomKills
+          expr: increase(node_vmstat_oom_kill[15m]) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "OOM killer fired on {{ "{{" }} $labels.instance {{ "}}" }}"
+        - alert: NodeClockSkew
+          expr: abs(node_timex_offset_seconds) > 0.05 or node_timex_sync_status == 0
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "Clock on {{ "{{" }} $labels.instance {{ "}}" }} is not synchronised (chrony)"
+
+    - name: windows-hosts
+      rules:
+        - alert: WindowsHostDown
+          expr: up{job="windows-hosts"} == 0
+          for: 5m
+          labels: { severity: page }
+          annotations:
+            summary: "windows_exporter on {{ "{{" }} $labels.instance {{ "}}" }} is unreachable"
+        - alert: WindowsDiskAlmostFull
+          expr: |
+            windows_logical_disk_free_bytes{volume!~"HarddiskVolume.*"}
+            / windows_logical_disk_size_bytes{volume!~"HarddiskVolume.*"} < {{ $t.diskFreeWarning }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{" }} $labels.instance {{ "}}" }} volume {{ "{{" }} $labels.volume {{ "}}" }} has {{ "{{" }} $value | humanizePercentage {{ "}}" }} free"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "disk-full") }}
+        - alert: WindowsHighCpu
+          expr: 1 - avg by (instance) (rate(windows_cpu_time_seconds_total{mode="idle"}[5m])) > {{ $t.cpuWarning }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{" }} $labels.instance {{ "}}" }} CPU above {{ mulf $t.cpuWarning 100 }}% for 15m"
+        - alert: WindowsMemoryPressure
+          expr: windows_memory_available_bytes / windows_memory_physical_total_bytes < {{ $t.memoryAvailableWarning }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{" }} $labels.instance {{ "}}" }} has {{ "{{" }} $value | humanizePercentage {{ "}}" }} memory available"
+        - alert: WindowsCriticalServiceStopped
+          expr: windows_service_state{state="running", name=~"w3svc|was|winrm|windows_exporter|fluent-bit|mssqlserver|vmms"} == 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "Service {{ "{{" }} $labels.name {{ "}}" }} is not running on {{ "{{" }} $labels.instance {{ "}}" }}"
+            description: "Remediate with: Invoke-Command -ComputerName <host> { Restart-UnhealthyService -Name {{ "{{" }} $labels.name {{ "}}" }} }"
+        # Fed by the PlatformOps-HostHealth scheduled task (textfile collector).
+        - alert: WindowsHostHealthCritical
+          expr: platformops_host_health_status == 2
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "Get-HostHealth reports Critical on {{ "{{" }} $labels.instance {{ "}}" }}"
+
+    - name: hyperv-hosts
+      rules:
+        # On a Hyper-V host the root partition's "% Processor Time" does NOT
+        # include guest load. Use the hypervisor's logical processor counters.
+        - alert: HyperVHostHighCpu
+          expr: |
+            sum by (instance) (rate(windows_hyperv_hypervisor_logical_processor_total_run_time_seconds_total[5m]))
+            / on (instance) max by (instance) (windows_cpu_logical_processor)
+            > {{ $t.hypervHostCpuWarning }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "Hyper-V host {{ "{{" }} $labels.instance {{ "}}" }} logical processors {{ "{{" }} $value | humanizePercentage {{ "}}" }} busy"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "hyperv-host-high-cpu") }}
+        # vCPU waiting for a physical core = oversubscription, even if average CPU looks fine.
+        - alert: HyperVVmCpuContention
+          expr: |
+            sum by (instance, vm) (rate(windows_hyperv_hypervisor_virtual_processor_cpu_wait_seconds_total[5m]))
+            / sum by (instance, vm) (rate(windows_hyperv_hypervisor_virtual_processor_dispatches_total[5m]))
+            > 0.001
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "VM {{ "{{" }} $labels.vm {{ "}}" }} on {{ "{{" }} $labels.instance {{ "}}" }} waits {{ "{{" }} $value | humanizeDuration {{ "}}" }} per vCPU dispatch"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "hyperv-host-high-cpu") }}
+        - alert: HyperVVmCritical
+          expr: windows_hyperv_virtual_machines{state="critical"} > 0
+          for: 5m
+          labels: { severity: page }
+          annotations:
+            summary: "{{ "{{" }} $value {{ "}}" }} VM(s) in critical health on {{ "{{" }} $labels.instance {{ "}}" }}"

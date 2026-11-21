@@ -1,0 +1,42 @@
+# kind / laptop: single replicas, no persistence, security plugin off.
+# Everything here must fit in ~6 GiB of RAM next to the kind control plane.
+clusterName: kind-platform-stack
+
+grafana:
+  # Local only. prod reads the admin password from an existing Secret.
+  adminPassword: admin
+  existingSecret: ""
+  persistence: false
+
+vm:
+  retention: "1d"
+  replicationFactor: 1
+  storageReplicas: 1
+  selectReplicas: 1
+  insertReplicas: 1
+  storageSize: 2Gi
+  agentResources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 384Mi }
+  alertmanagerReceiver: blackhole
+
+opensearch:
+  singleNode: true
+  replicas: 1
+  heap: 512m
+  security: false
+  persistence: false
+  storageSize: 5Gi
+  resources:
+    requests: { cpu: 250m, memory: 1Gi }
+    limits: { memory: 1536Mi }
+
+logs:
+  # ISM: delete daily indices after N days.
+  retentionDays: 3
+  replicas: 0
+  shards: 1
+
+slo:
+  # 99.9% over 30 days = 43m of error budget.
+  objective: 0.999

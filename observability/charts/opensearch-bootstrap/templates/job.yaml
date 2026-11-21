@@ -1,0 +1,50 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # Revision in the name: Job specs are immutable, every upgrade runs a fresh one.
+  name: {{ .Release.Name }}-r{{ .Release.Revision }}
+  labels:
+    app.kubernetes.io/name: opensearch-bootstrap
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: opensearch-bootstrap
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: bootstrap
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          command: ["/bin/sh", "/config/bootstrap.sh"]
+          env:
+            - name: OS_URL
+              value: {{ .Values.opensearch.url | quote }}
+{{- if .Values.opensearch.credentialsSecret }}
+            - name: OS_USER
+              valueFrom: { secretKeyRef: { name: {{ .Values.opensearch.credentialsSecret }}, key: username } }
+            - name: OS_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .Values.opensearch.credentialsSecret }}, key: password } }
+{{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - name: config
+              mountPath: /config
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}

@@ -1,0 +1,82 @@
+environments:
+  local:
+    values:
+      - environments/local.yaml
+  prod:
+    values:
+      - environments/prod.yaml
+---
+repositories:
+  - name: vm
+    url: https://victoriametrics.github.io/helm-charts
+  - name: opensearch
+    url: https://opensearch-project.github.io/helm-charts
+  - name: fluent
+    url: https://fluent.github.io/helm-charts
+  - name: prometheus-community
+    url: https://prometheus-community.github.io/helm-charts
+
+helmDefaults:
+  wait: true
+  waitForJobs: true
+  timeout: 900
+  createNamespace: true
+
+releases:
+  # Metrics: VictoriaMetrics operator + VMCluster + vmagent + vmalert +
+  # Alertmanager + Grafana + node-exporter + kube-state-metrics.
+  - name: vmks
+    namespace: monitoring
+    chart: vm/victoria-metrics-k8s-stack
+    version: 0.98.1
+    values:
+      - values/vm-k8s-stack.yaml.gotmpl
+
+  # Logs: OpenSearch (storage/search) + Dashboards (UI) + Fluent Bit (shipper).
+  - name: opensearch
+    namespace: logging
+    chart: opensearch/opensearch
+    version: 3.10.0
+    values:
+      - values/opensearch.yaml.gotmpl
+
+  - name: opensearch-dashboards
+    namespace: logging
+    chart: opensearch/opensearch-dashboards
+    version: 3.10.0
+    needs: [logging/opensearch]
+    values:
+      - values/opensearch-dashboards.yaml.gotmpl
+
+  # ISM policy + index template must exist before the first log index is created,
+  # otherwise early indices get default mappings and no retention.
+  - name: opensearch-bootstrap
+    namespace: logging
+    chart: ./charts/opensearch-bootstrap
+    needs: [logging/opensearch]
+    values:
+      - values/opensearch-bootstrap.yaml.gotmpl
+
+  - name: fluent-bit
+    namespace: logging
+    chart: fluent/fluent-bit
+    version: 0.58.3
+    needs: [logging/opensearch-bootstrap]
+    values:
+      - values/fluent-bit.yaml.gotmpl
+
+  - name: opensearch-exporter
+    namespace: logging
+    chart: prometheus-community/prometheus-elasticsearch-exporter
+    version: 7.5.0
+    needs: [logging/opensearch]
+    values:
+      - values/opensearch-exporter.yaml.gotmpl
+
+  # Our own alert rules (VMRule), scrape configs and Grafana dashboards.
+  - name: platform-observability
+    namespace: monitoring
+    chart: ./charts/platform-observability
+    needs: [monitoring/vmks]
+    values:
+      - values/platform-observability.yaml.gotmpl

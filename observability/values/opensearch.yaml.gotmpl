@@ -1,0 +1,64 @@
+clusterName: opensearch
+nodeGroup: node
+# All nodes are master+data in this small topology, so discovery points at our own service.
+masterService: opensearch-node
+singleNode: {{ .Values.opensearch.singleNode }}
+replicas: {{ .Values.opensearch.replicas }}
+
+opensearchJavaOpts: "-Xms{{ .Values.opensearch.heap }} -Xmx{{ .Values.opensearch.heap }}"
+resources: {{ toJson .Values.opensearch.resources }}
+
+persistence:
+  enabled: {{ .Values.opensearch.persistence }}
+  size: {{ .Values.opensearch.storageSize }}
+
+{{- if not .Values.opensearch.security }}
+# LOCAL ONLY: plain HTTP, no auth. Never expose this cluster outside kind.
+extraEnvs:
+  - name: DISABLE_SECURITY_PLUGIN
+    value: "true"
+  - name: DISABLE_INSTALL_DEMO_CONFIG
+    value: "true"
+config:
+  opensearch.yml: |
+    cluster.name: opensearch
+    network.host: 0.0.0.0
+    plugins.security.disabled: true
+    # Avoids the vm.max_map_count host sysctl requirement on laptops.
+    node.store.allow_mmap: false
+sysctlInit:
+  enabled: false
+{{- else }}
+# prod: TLS + security plugin. Node certificates are issued by cert-manager
+# into the Secret below; the admin password comes from an existing Secret.
+extraEnvs:
+  - name: OPENSEARCH_INITIAL_ADMIN_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: opensearch-admin
+        key: password
+secretMounts:
+  - name: node-certs
+    secretName: opensearch-node-certs
+    path: /usr/share/opensearch/config/certs
+config:
+  opensearch.yml: |
+    cluster.name: opensearch
+    network.host: 0.0.0.0
+    plugins.security.ssl.transport.pemcert_filepath: certs/tls.crt
+    plugins.security.ssl.transport.pemkey_filepath: certs/tls.key
+    plugins.security.ssl.transport.pemtrustedcas_filepath: certs/ca.crt
+    plugins.security.ssl.http.enabled: true
+    plugins.security.ssl.http.pemcert_filepath: certs/tls.crt
+    plugins.security.ssl.http.pemkey_filepath: certs/tls.key
+    plugins.security.ssl.http.pemtrustedcas_filepath: certs/ca.crt
+    plugins.security.nodes_dn:
+      - "CN=opensearch-node"
+    plugins.security.authcz.admin_dn:
+      - "CN=opensearch-admin"
+sysctlInit:
+  enabled: true
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+{{- end }}

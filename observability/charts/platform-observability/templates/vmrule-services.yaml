@@ -1,0 +1,150 @@
+{{- $t := .Values.thresholds }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: platform-services
+  labels:
+    {{- include "platform-observability.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: certificates
+      rules:
+        # blackbox_exporter probes (external endpoints) ...
+        - alert: CertificateExpiringSoon
+          expr: (probe_ssl_earliest_cert_expiry - time()) / 86400 < {{ $t.certExpiryWarningDays }}
+          for: 1h
+          labels: { severity: ticket }
+          annotations:
+            summary: "TLS certificate for {{ "{{" }} $labels.instance {{ "}}" }} expires in {{ "{{" }} $value | humanize {{ "}}" }} days"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "cert-expiring") }}
+        - alert: CertificateExpiryCritical
+          expr: (probe_ssl_earliest_cert_expiry - time()) / 86400 < {{ $t.certExpiryCriticalDays }}
+          for: 10m
+          labels: { severity: page }
+          annotations:
+            summary: "TLS certificate for {{ "{{" }} $labels.instance {{ "}}" }} expires in {{ "{{" }} $value | humanize {{ "}}" }} days"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "cert-expiring") }}
+        # ... and cert-manager managed certificates inside the cluster.
+        - alert: CertManagerCertificateNotRenewing
+          expr: |
+            (certmanager_certificate_expiration_timestamp_seconds - time()) / 86400 < {{ $t.certExpiryWarningDays }}
+            or certmanager_certificate_ready_status{condition="False"} == 1
+          for: 1h
+          labels: { severity: ticket }
+          annotations:
+            summary: "cert-manager Certificate {{ "{{" }} $labels.namespace {{ "}}" }}/{{ "{{" }} $labels.name {{ "}}" }} is not renewing"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "cert-expiring") }}
+
+    - name: rabbitmq
+      rules:
+        - alert: RabbitMQDown
+          expr: up{job=~".*rabbitmq.*"} == 0
+          for: 3m
+          labels: { severity: page }
+          annotations:
+            summary: "RabbitMQ node {{ "{{" }} $labels.instance {{ "}}" }} is down"
+        # A raised alarm blocks ALL publishers on the node - producers hang.
+        - alert: RabbitMQResourceAlarm
+          expr: rabbitmq_alarms_memory_used_watermark == 1 or rabbitmq_alarms_free_disk_space_watermark == 1
+          for: 1m
+          labels: { severity: page }
+          annotations:
+            summary: "RabbitMQ {{ "{{" }} $labels.instance {{ "}}" }} memory/disk alarm: publishers are blocked"
+        - alert: RabbitMQQueueBacklog
+          expr: sum by (instance) (rabbitmq_queue_messages_ready) > {{ $t.rabbitmqQueueBacklog }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{" }} $value {{ "}}" }} messages waiting on {{ "{{" }} $labels.instance {{ "}}" }}: consumers are not keeping up"
+        - alert: RabbitMQUnackedGrowing
+          expr: deriv(sum by (instance) (rabbitmq_queue_messages_unacked)[15m:1m]) > 0 and sum by (instance) (rabbitmq_queue_messages_unacked) > 1000
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "Unacknowledged messages keep growing on {{ "{{" }} $labels.instance {{ "}}" }} (stuck consumer?)"
+
+    - name: postgresql
+      rules:
+        - alert: PostgresDown
+          expr: pg_up == 0
+          for: 2m
+          labels: { severity: page }
+          annotations:
+            summary: "postgres_exporter cannot connect to {{ "{{" }} $labels.instance {{ "}}" }}"
+        - alert: PostgresTooManyConnections
+          expr: |
+            sum by (instance) (pg_stat_activity_count)
+            / on (instance) max by (instance) (pg_settings_max_connections) > {{ $t.postgresConnectionsRatio }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{" }} $labels.instance {{ "}}" }} uses {{ "{{" }} $value | humanizePercentage {{ "}}" }} of max_connections (pooling?)"
+        - alert: PostgresReplicationLag
+          expr: pg_replication_lag_seconds > {{ $t.postgresReplicationLagSeconds }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "Replica {{ "{{" }} $labels.instance {{ "}}" }} lags {{ "{{" }} $value | humanizeDuration {{ "}}" }}"
+        - alert: PostgresDeadlocks
+          expr: increase(pg_stat_database_deadlocks{datname!~"template.*"}[10m]) > 5
+          labels: { severity: warning }
+          annotations:
+            summary: "Deadlocks in {{ "{{" }} $labels.datname {{ "}}" }} on {{ "{{" }} $labels.instance {{ "}}" }}"
+
+    - name: logging-pipeline
+      rules:
+        - alert: OpenSearchClusterRed
+          expr: elasticsearch_cluster_health_status{color="red"} == 1
+          for: 2m
+          labels: { severity: page }
+          annotations:
+            summary: "OpenSearch cluster {{ "{{" }} $labels.cluster {{ "}}" }} is RED: some primary shards are unassigned"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "opensearch-red") }}
+        - alert: OpenSearchClusterYellow
+          expr: elasticsearch_cluster_health_status{color="yellow"} == 1
+          for: 30m
+          labels: { severity: ticket }
+          annotations:
+            summary: "OpenSearch cluster {{ "{{" }} $labels.cluster {{ "}}" }} yellow for 30m (replicas unassigned)"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "opensearch-red") }}
+        - alert: OpenSearchDiskWatermark
+          expr: |
+            1 - (elasticsearch_filesystem_data_available_bytes / elasticsearch_filesystem_data_size_bytes) > 0.85
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "OpenSearch node {{ "{{" }} $labels.name {{ "}}" }} above the 85% low disk watermark: no new shards will be allocated"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "opensearch-red") }}
+        - alert: FluentBitOutputErrors
+          expr: sum by (pod, name) (rate(fluentbit_output_retries_failed_total[5m])) > 0 or sum by (pod, name) (rate(fluentbit_output_dropped_records_total[5m])) > 0
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "Fluent Bit {{ "{{" }} $labels.pod {{ "}}" }} is dropping records for output {{ "{{" }} $labels.name {{ "}}" }}"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "opensearch-red") }}
+
+    - name: metrics-pipeline
+      rules:
+        - alert: VMAgentDroppingSamples
+          expr: |
+            sum by (pod) (rate(vmagent_remotewrite_packets_dropped_total[5m])) > 0
+            or sum by (pod) (rate(vm_persistentqueue_bytes_dropped_total[5m])) > 0
+          for: 5m
+          labels: { severity: page }
+          annotations:
+            summary: "vmagent {{ "{{" }} $labels.pod {{ "}}" }} is dropping samples - metrics gaps are being created"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "vmagent-dropping-samples") }}
+        - alert: VMAgentRemoteWriteQueueGrowing
+          expr: sum by (pod) (vm_persistentqueue_bytes_pending) > 100 * 1024 * 1024
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "vmagent {{ "{{" }} $labels.pod {{ "}}" }} buffered {{ "{{" }} $value | humanize1024 {{ "}}" }}B on disk: remote storage is slow or down"
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "vmagent-dropping-samples") }}
+        # Deployment events are pushed by the gitlab-ci helm-deploy component
+        # (one sample per deploy), see gitlab-ci/templates/helm-deploy.
+        - alert: DeploymentFailed
+          expr: count_over_time(platform_deployment_event{status="failed"}[30m]) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "Deployment of {{ "{{" }} $labels.service {{ "}}" }} to {{ "{{" }} $labels.environment {{ "}}" }} failed and was rolled back"

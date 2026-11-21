@@ -1,0 +1,141 @@
+fullnameOverride: vmks
+
+global:
+  clusterLabel: cluster
+
+# VMCluster gives us separate vminsert / vmstorage / vmselect, i.e. the same
+# topology locally as in prod; only replica counts and sizes differ.
+vmsingle:
+  enabled: false
+
+vmcluster:
+  enabled: true
+  spec:
+    retentionPeriod: {{ .Values.vm.retention | quote }}
+    replicationFactor: {{ .Values.vm.replicationFactor }}
+    vmstorage:
+      replicaCount: {{ .Values.vm.storageReplicas }}
+      storage:
+        volumeClaimTemplate:
+          spec:
+            resources:
+              requests:
+                storage: {{ .Values.vm.storageSize }}
+      resources:
+        requests: { cpu: 100m, memory: 256Mi }
+    vmselect:
+      replicaCount: {{ .Values.vm.selectReplicas }}
+      storage:
+        volumeClaimTemplate:
+          spec:
+            resources:
+              requests:
+                storage: 1Gi
+      resources:
+        requests: { cpu: 50m, memory: 128Mi }
+    vminsert:
+      replicaCount: {{ .Values.vm.insertReplicas }}
+      resources:
+        requests: { cpu: 50m, memory: 128Mi }
+
+vmagent:
+  enabled: true
+  spec:
+    externalLabels:
+      cluster: {{ .Values.clusterName }}
+    # On-disk buffer for remote write: survives vminsert outages without
+    # dropping samples (see docs/runbooks/vmagent-dropping-samples.md).
+    remoteWriteSettings:
+      maxDiskUsagePerURL: 1GB
+    resources: {{ toJson .Values.vm.agentResources }}
+
+vmalert:
+  enabled: true
+  spec:
+    evaluationInterval: 30s
+    extraArgs:
+      external.url: http://vmalert.monitoring.svc
+
+alertmanager:
+  enabled: true
+  config:
+    route:
+      receiver: {{ .Values.vm.alertmanagerReceiver }}
+      group_by: [alertname, cluster, namespace, severity]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+        # Inhibited/maintenance noise never pages.
+        - matchers: ['alertname="Watchdog"']
+          receiver: blackhole
+        - matchers: ['severity="page"']
+          receiver: {{ .Values.vm.alertmanagerReceiver }}
+          repeat_interval: 1h
+    inhibit_rules:
+      # A host that is down should not also fire every disk/cpu alert.
+      - source_matchers: ['alertname=~"NodeDown|WindowsHostDown"']
+        target_matchers: ['severity=~"warning|ticket"']
+        equal: [instance]
+      - source_matchers: ['severity="page"']
+        target_matchers: ['severity="ticket"']
+        equal: [alertname, slo]
+    receivers:
+      - name: blackhole
+{{- if eq .Values.vm.alertmanagerReceiver "oncall" }}
+      # Webhook URL is injected from a Secret by the operator (configSecret) in prod.
+      - name: oncall
+        webhook_configs:
+          - url: http://alert-router.monitoring.svc:8080/alertmanager
+            send_resolved: true
+{{- end }}
+
+grafana:
+  enabled: true
+{{- if .Values.grafana.existingSecret }}
+  admin:
+    existingSecret: {{ .Values.grafana.existingSecret }}
+    userKey: admin-user
+    passwordKey: admin-password
+{{- else }}
+  adminPassword: {{ .Values.grafana.adminPassword | quote }}
+{{- end }}
+  persistence:
+    enabled: {{ .Values.grafana.persistence }}
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+  grafana.ini:
+    analytics:
+      check_for_updates: false
+      reporting_enabled: false
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+
+defaultDashboards:
+  enabled: true
+
+defaultRules:
+  create: true
+
+kube-state-metrics:
+  enabled: true
+
+prometheus-node-exporter:
+  enabled: true
+
+# kind runs control-plane components on localhost-bound ports that cannot be
+# scraped from pods; disable those scrapes locally to avoid permanent false alerts.
+kubeControllerManager:
+  enabled: {{ ne .Environment.Name "local" }}
+kubeScheduler:
+  enabled: {{ ne .Environment.Name "local" }}
+kubeEtcd:
+  enabled: {{ ne .Environment.Name "local" }}
+kubeProxy:
+  enabled: {{ ne .Environment.Name "local" }}

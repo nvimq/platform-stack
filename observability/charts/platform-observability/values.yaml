@@ -1,0 +1,38 @@
+cluster: local
+loggingNamespace: logging
+runbookBaseUrl: https://github.com/nvimq/platform-stack/blob/main/docs/runbooks
+
+slo:
+  # Default objective; each SLO may override it.
+  objective: 0.999
+  # Availability SLOs evaluated with multi-window multi-burn-rate alerts
+  # (Google SRE Workbook, ch. 5). `$window` is replaced by each window.
+  definitions:
+    - name: kube-apiserver-availability
+      service: kube-apiserver
+      description: Share of non-streaming API requests that do not fail with 5xx.
+      errors: sum(rate(apiserver_request_total{code=~"5..",verb!~"WATCH|CONNECT"}[$window]))
+      total: sum(rate(apiserver_request_total{verb!~"WATCH|CONNECT"}[$window]))
+    # .NET 8 services instrumented with OpenTelemetry (ASP.NET Core meter)
+    # expose http_server_request_duration_seconds_count with the status code label.
+    - name: dotnet-api-availability
+      service: dotnet-api
+      description: ASP.NET Core requests answered without 5xx.
+      errors: sum(rate(http_server_request_duration_seconds_count{job="dotnet-api",http_response_status_code=~"5.."}[$window]))
+      total: sum(rate(http_server_request_duration_seconds_count{job="dotnet-api"}[$window]))
+
+thresholds:
+  diskFreeWarning: 0.10
+  diskFreeCritical: 0.05
+  cpuWarning: 0.90
+  memoryAvailableWarning: 0.10
+  certExpiryWarningDays: 21
+  certExpiryCriticalDays: 7
+  rabbitmqQueueBacklog: 10000
+  postgresConnectionsRatio: 0.8
+  postgresReplicationLagSeconds: 30
+  hypervHostCpuWarning: 0.85
+
+# Windows hosts with windows_exporter (installed by ansible/roles/windows_baseline).
+# Example: ["web-legacy-01.corp.example:9182", "hv-01.corp.example:9182"]
+windowsTargets: []

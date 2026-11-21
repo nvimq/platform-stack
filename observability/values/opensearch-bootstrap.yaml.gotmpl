@@ -1,0 +1,8 @@
+opensearch:
+  url: "{{ if .Values.opensearch.security }}https{{ else }}http{{ end }}://opensearch-node:9200"
+  credentialsSecret: "{{ if .Values.opensearch.security }}opensearch-admin-basic{{ end }}"
+ism:
+  retentionDays: {{ .Values.logs.retentionDays }}
+indexTemplate:
+  shards: {{ .Values.logs.shards }}
+  replicas: {{ .Values.logs.replicas }}

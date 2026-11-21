@@ -1,0 +1,20 @@
+opensearch:
+  url: http://opensearch-node:9200
+  # Secret with keys "username" and "password". Empty = no auth (local only).
+  credentialsSecret: ""
+
+image:
+  repository: curlimages/curl
+  tag: "8.17.0"
+
+ism:
+  policyId: logs-retention
+  indexPatterns: ["logs-*"]
+  retentionDays: 7
+
+indexTemplate:
+  name: logs
+  indexPatterns: ["logs-*"]
+  shards: 1
+  replicas: 0
+  refreshInterval: 10s

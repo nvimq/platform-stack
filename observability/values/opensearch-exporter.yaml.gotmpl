@@ -1,0 +1,17 @@
+es:
+  uri: "{{ if .Values.opensearch.security }}https{{ else }}http{{ end }}://opensearch-node:9200"
+  all: false
+  indices: true
+  cluster_settings: true
+serviceMonitor:
+  enabled: false
+resources:
+  requests: { cpu: 10m, memory: 32Mi }
+  limits: { memory: 96Mi }
+{{- if .Values.opensearch.security }}
+env:
+  ES_USERNAME:
+    valueFrom: { secretKeyRef: { name: opensearch-monitoring, key: username } }
+  ES_PASSWORD:
+    valueFrom: { secretKeyRef: { name: opensearch-monitoring, key: password } }
+{{- end }}

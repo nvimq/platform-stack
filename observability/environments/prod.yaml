@@ -1,0 +1,39 @@
+# Production shape. Not deployed from this repo (no prod cluster); rendered
+# with `helmfile -e prod template` + kubeconform in CI to keep it valid.
+clusterName: prod-eu-1
+
+grafana:
+  adminPassword: ""            # unused: admin credentials come from Secret grafana-admin
+  existingSecret: grafana-admin
+  persistence: true
+
+vm:
+  retention: "90d"
+  replicationFactor: 2
+  storageReplicas: 3
+  selectReplicas: 2
+  insertReplicas: 2
+  storageSize: 200Gi
+  agentResources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 2Gi }
+  alertmanagerReceiver: oncall
+
+opensearch:
+  singleNode: false
+  replicas: 3
+  heap: 4g
+  security: true
+  persistence: true
+  storageSize: 300Gi
+  resources:
+    requests: { cpu: "2", memory: 8Gi }
+    limits: { memory: 8Gi }
+
+logs:
+  retentionDays: 30
+  replicas: 1
+  shards: 3
+
+slo:
+  objective: 0.999

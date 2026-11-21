@@ -1,0 +1,50 @@
+# Fluent Bit and the OpenSearch exporter live in the logging namespace; the
+# VM operator turns these into vmagent scrape configs.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: fluent-bit
+  labels:
+    {{- include "platform-observability.labels" . | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Values.loggingNamespace }}]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fluent-bit
+  podMetricsEndpoints:
+    - port: http
+      path: /api/v2/metrics/prometheus
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: opensearch-exporter
+  labels:
+    {{- include "platform-observability.labels" . | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Values.loggingNamespace }}]
+  selector:
+    matchLabels:
+      app: prometheus-elasticsearch-exporter
+  endpoints:
+    - port: http
+      interval: 30s
+{{- if .Values.windowsTargets }}
+---
+# Windows Server / Hyper-V hosts outside Kubernetes (windows_exporter :9182).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMStaticScrape
+metadata:
+  name: windows-hosts
+  labels:
+    {{- include "platform-observability.labels" . | nindent 4 }}
+spec:
+  jobName: windows-hosts
+  targetEndpoints:
+    - targets: {{ toJson .Values.windowsTargets }}
+      labels:
+        os: windows
+      interval: 30s
+{{- end }}

@@ -1,0 +1,112 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/name: opensearch-bootstrap
+    app.kubernetes.io/instance: {{ .Release.Name }}
+data:
+  # hot -> delete. ism_template attaches the policy automatically to every new
+  # index matching the pattern, so daily indices from Fluent Bit are covered
+  # without anyone remembering to apply it.
+  ism-policy.json: |
+    {
+      "policy": {
+        "description": "Logs: keep {{ .Values.ism.retentionDays }} days, then delete",
+        "default_state": "hot",
+        "states": [
+          {
+            "name": "hot",
+            "actions": [
+              { "index_priority": { "priority": 100 } }
+            ],
+            "transitions": [
+              { "state_name": "delete", "conditions": { "min_index_age": "{{ .Values.ism.retentionDays }}d" } }
+            ]
+          },
+          {
+            "name": "delete",
+            "actions": [
+              { "delete": {} }
+            ],
+            "transitions": []
+          }
+        ],
+        "ism_template": [
+          { "index_patterns": {{ toJson .Values.ism.indexPatterns }}, "priority": 100 }
+        ]
+      }
+    }
+  # Explicit mapping for the fields we search/aggregate on; everything else is
+  # dynamic but strings default to keyword-only to stop mapping explosions.
+  index-template.json: |
+    {
+      "index_patterns": {{ toJson .Values.indexTemplate.indexPatterns }},
+      "priority": 100,
+      "template": {
+        "settings": {
+          "index.number_of_shards": {{ .Values.indexTemplate.shards }},
+          "index.number_of_replicas": {{ .Values.indexTemplate.replicas }},
+          "index.refresh_interval": "{{ .Values.indexTemplate.refreshInterval }}",
+          "index.mapping.total_fields.limit": 2000
+        },
+        "mappings": {
+          "dynamic_templates": [
+            { "strings_as_keyword": { "match_mapping_type": "string", "mapping": { "type": "keyword", "ignore_above": 1024 } } }
+          ],
+          "properties": {
+            "@timestamp":        { "type": "date" },
+            "log":               { "type": "text" },
+            "message":           { "type": "text" },
+            "level":             { "type": "keyword" },
+            "cluster":           { "type": "keyword" },
+            "hostname":          { "type": "keyword" },
+            "source":            { "type": "keyword" },
+            "k8s_namespace_name":{ "type": "keyword" },
+            "k8s_pod_name":      { "type": "keyword" },
+            "k8s_container_name":{ "type": "keyword" },
+            "k8s_host":          { "type": "keyword" },
+            "trace_id":          { "type": "keyword" }
+          }
+        }
+      },
+      "_meta": { "managed_by": "platform-stack/opensearch-bootstrap" }
+    }
+  bootstrap.sh: |
+    #!/bin/sh
+    set -eu
+    AUTH=""
+    if [ -n "${OS_USER:-}" ]; then AUTH="-u ${OS_USER}:${OS_PASSWORD}"; fi
+    req() { # method path [file]
+      if [ -n "${3:-}" ]; then
+        curl -sS --fail-with-body $AUTH -X "$1" -H 'Content-Type: application/json' "${OS_URL}$2" --data-binary "@$3"
+      else
+        curl -sS --fail-with-body $AUTH -X "$1" "${OS_URL}$2"
+      fi
+    }
+
+    echo "waiting for OpenSearch at ${OS_URL} ..."
+    i=0
+    until req GET '/_cluster/health?wait_for_status=yellow&timeout=10s' >/dev/null 2>&1; do
+      i=$((i+1)); [ "$i" -gt 60 ] && { echo "OpenSearch not ready"; exit 1; }
+      sleep 5
+    done
+
+    echo "applying index template"
+    req PUT /_index_template/{{ .Values.indexTemplate.name }} /config/index-template.json; echo
+
+    # ISM policies are versioned with optimistic concurrency: updates need the
+    # current seq_no/primary_term, creation must not pass them.
+    echo "applying ISM policy {{ .Values.ism.policyId }}"
+    if current=$(req GET /_plugins/_ism/policies/{{ .Values.ism.policyId }} 2>/dev/null); then
+      seq=$(echo "$current" | sed -n 's/.*"_seq_no":\([0-9]*\).*/\1/p')
+      term=$(echo "$current" | sed -n 's/.*"_primary_term":\([0-9]*\).*/\1/p')
+      req PUT "/_plugins/_ism/policies/{{ .Values.ism.policyId }}?if_seq_no=${seq}&if_primary_term=${term}" /config/ism-policy.json; echo
+    else
+      req PUT /_plugins/_ism/policies/{{ .Values.ism.policyId }} /config/ism-policy.json; echo
+    fi
+
+    # Indices created before the policy existed are attached explicitly
+    # (no-op for indices that already have a policy).
+    req POST "/_plugins/_ism/add/{{ join "," .Values.ism.indexPatterns }}" /dev/null >/dev/null 2>&1 || true
+    echo "bootstrap complete"

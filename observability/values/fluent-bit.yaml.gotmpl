@@ -1,0 +1,93 @@
+kind: DaemonSet
+
+resources:
+  requests: { cpu: 20m, memory: 48Mi }
+  limits: { memory: 192Mi }
+
+# Scraped by vmagent through the VMServiceScrape in platform-observability.
+serviceMonitor:
+  enabled: false
+
+{{- if .Values.opensearch.security }}
+env:
+  - name: OPENSEARCH_USER
+    valueFrom: { secretKeyRef: { name: opensearch-fluentbit, key: username } }
+  - name: OPENSEARCH_PASSWORD
+    valueFrom: { secretKeyRef: { name: opensearch-fluentbit, key: password } }
+{{- end }}
+
+config:
+  service: |
+    [SERVICE]
+        Daemon Off
+        Flush 2
+        Log_Level info
+        Parsers_File /fluent-bit/etc/parsers.conf
+        HTTP_Server On
+        HTTP_Listen 0.0.0.0
+        HTTP_Port 2020
+        Health_Check On
+        storage.path /var/fluent-bit/state/flb-storage/
+        storage.sync normal
+        storage.backlog.mem_limit 16M
+
+  inputs: |
+    [INPUT]
+        Name tail
+        Path /var/log/containers/*.log
+        Exclude_Path /var/log/containers/fluent-bit*
+        multiline.parser docker, cri
+        Tag kube.*
+        DB /var/fluent-bit/state/flb_kube.db
+        Mem_Buf_Limit 16MB
+        Skip_Long_Lines On
+        storage.type filesystem
+
+  filters: |
+    [FILTER]
+        Name kubernetes
+        Match kube.*
+        Merge_Log On
+        Keep_Log Off
+        K8S-Logging.Parser On
+        K8S-Logging.Exclude On
+        Labels On
+        Annotations Off
+
+    # Flatten the fields people actually filter on and drop the rest of the
+    # kubernetes metadata blob to keep the index mapping small.
+    [FILTER]
+        Name nest
+        Match kube.*
+        Operation lift
+        Nested_under kubernetes
+        Add_prefix k8s_
+
+    [FILTER]
+        Name modify
+        Match kube.*
+        Remove k8s_annotations
+        Remove k8s_docker_id
+        Remove k8s_container_hash
+        Add cluster {{ .Values.clusterName }}
+
+  outputs: |
+    [OUTPUT]
+        Name opensearch
+        Match kube.*
+        Host opensearch-node
+        Port 9200
+{{- if .Values.opensearch.security }}
+        tls On
+        tls.verify On
+        HTTP_User ${OPENSEARCH_USER}
+        HTTP_Passwd ${OPENSEARCH_PASSWORD}
+{{- end }}
+        Logstash_Format On
+        Logstash_Prefix logs-k8s
+        Logstash_DateFormat %Y.%m.%d
+        Suppress_Type_Name On
+        Replace_Dots On
+        Trace_Error On
+        Retry_Limit 10
+        storage.total_limit_size 512M

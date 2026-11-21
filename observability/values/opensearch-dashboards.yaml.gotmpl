@@ -1,0 +1,19 @@
+opensearchHosts: "{{ if .Values.opensearch.security }}https{{ else }}http{{ end }}://opensearch-node:9200"
+replicaCount: 1
+resources:
+  requests: { cpu: 100m, memory: 256Mi }
+  limits: { memory: 768Mi }
+{{- if not .Values.opensearch.security }}
+extraEnvs:
+  - name: DISABLE_SECURITY_DASHBOARDS_PLUGIN
+    value: "true"
+config:
+  opensearch_dashboards.yml: |
+    server.host: "0.0.0.0"
+    opensearch.hosts: ["http://opensearch-node:9200"]
+{{- else }}
+opensearchAccount:
+  secret: opensearch-dashboards-account
+  keyPassphrase:
+    enabled: false
+{{- end }}

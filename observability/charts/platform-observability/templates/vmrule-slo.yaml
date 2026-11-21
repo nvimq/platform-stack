@@ -1,0 +1,91 @@
+{{- $windows := list "5m" "30m" "1h" "2h" "6h" "1d" "3d" "30d" }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: platform-slo
+  labels:
+    {{- include "platform-observability.labels" . | nindent 4 }}
+spec:
+  groups:
+    {{- range $slo := .Values.slo.definitions }}
+    {{- $objective := $slo.objective | default $.Values.slo.objective }}
+    {{- $budget := subf 1.0 $objective }}
+    - name: slo-{{ $slo.name }}-recording
+      interval: 30s
+      rules:
+        {{- range $w := $windows }}
+        - record: slo:sli_error:ratio_rate{{ $w }}
+          expr: |
+            ({{ replace "$window" $w $slo.errors }})
+            /
+            ({{ replace "$window" $w $slo.total }})
+          labels:
+            slo: {{ $slo.name }}
+            service: {{ $slo.service }}
+        {{- end }}
+        - record: slo:objective:ratio
+          expr: vector({{ $objective }})
+          labels:
+            slo: {{ $slo.name }}
+            service: {{ $slo.service }}
+        # 1 = untouched budget, 0 = exhausted, < 0 = SLO violated for the 30d window.
+        - record: slo:error_budget_remaining:ratio
+          expr: 1 - (slo:sli_error:ratio_rate30d{slo="{{ $slo.name }}"} / {{ $budget }})
+          labels:
+            service: {{ $slo.service }}
+
+    - name: slo-{{ $slo.name }}-alerts
+      interval: 30s
+      rules:
+        # Page: burning 2% of the 30d budget in 1h (14.4x) or 5% in 6h (6x).
+        # The short window (1/12 of the long one) makes the alert reset quickly
+        # once the problem is fixed instead of firing for another hour.
+        - alert: SLOErrorBudgetBurnFast
+          expr: |
+            (
+              slo:sli_error:ratio_rate1h{slo="{{ $slo.name }}"} > (14.4 * {{ $budget }})
+              and
+              slo:sli_error:ratio_rate5m{slo="{{ $slo.name }}"} > (14.4 * {{ $budget }})
+            )
+            or
+            (
+              slo:sli_error:ratio_rate6h{slo="{{ $slo.name }}"} > (6 * {{ $budget }})
+              and
+              slo:sli_error:ratio_rate30m{slo="{{ $slo.name }}"} > (6 * {{ $budget }})
+            )
+          for: 2m
+          labels:
+            severity: page
+            slo: {{ $slo.name }}
+            service: {{ $slo.service }}
+          annotations:
+            summary: "{{ $slo.service }}: error budget burning fast"
+            description: |
+              {{ $slo.description }}
+              Error ratio is {{ "{{" }} $value | humanizePercentage {{ "}}" }}; at this rate the 30-day budget
+              ({{ mulf $budget 100 }}% errors) is gone in hours.
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "slo-burn-rate") }}
+        # Ticket: 10% of budget in 1d (3x) or 10% in 3d (1x) - slow leak, fix during working hours.
+        - alert: SLOErrorBudgetBurnSlow
+          expr: |
+            (
+              slo:sli_error:ratio_rate1d{slo="{{ $slo.name }}"} > (3 * {{ $budget }})
+              and
+              slo:sli_error:ratio_rate2h{slo="{{ $slo.name }}"} > (3 * {{ $budget }})
+            )
+            or
+            (
+              slo:sli_error:ratio_rate3d{slo="{{ $slo.name }}"} > (1 * {{ $budget }})
+              and
+              slo:sli_error:ratio_rate6h{slo="{{ $slo.name }}"} > (1 * {{ $budget }})
+            )
+          for: 15m
+          labels:
+            severity: ticket
+            slo: {{ $slo.name }}
+            service: {{ $slo.service }}
+          annotations:
+            summary: "{{ $slo.service }}: error budget burning slowly"
+            description: "{{ $slo.description }} Budget will be exhausted before the 30-day window ends."
+            runbook_url: {{ include "platform-observability.runbook" (dict "root" $ "name" "slo-burn-rate") }}
+    {{- end }}
